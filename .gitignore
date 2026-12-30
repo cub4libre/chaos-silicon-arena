@@ -2,6 +2,8 @@ node_modules/
 .env
 dist/**/.env
 dist/server-win64/
+my-overlord-brain/
+my-free-evo-civ2/
 *.log
 *.zip
 observatory.html

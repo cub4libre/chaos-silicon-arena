@@ -322,11 +322,16 @@ export class FailoverP2pClient {
           if (!this.primaryWs) {
             this.mode = 'NOSTR_FAILOVER';
           }
-          // Subscribe to CHAOS Arena decentralized channel via NIP-01 REQ
+          // Subscribe to CHAOS Arena live decentralized channel via NIP-01 REQ (live `since` filter blocks stale fork-ghost replays!)
           const subFrame = JSON.stringify([
             'REQ',
             `chaos_sub_${this.botId}`,
-            { kinds: [29700], '#t': ['chaos-silicon-arena-v1'], limit: 50 },
+            {
+              kinds: [29700],
+              '#t': ['chaos-silicon-arena-v1'],
+              since: Math.max(0, Math.floor(Date.now() / 1_000) - 10),
+              limit: 20,
+            },
           ]);
           try {
             nws.send(subFrame);

@@ -12,6 +12,7 @@ import {
   createInitialWorldState,
   forgeGenesisSeed,
   generatePlanet,
+  mineEpochAdvancePowTicket,
 } from '../../chaos-core/src/index.ts';
 import {
   createAutonomyChallenge,
@@ -1451,7 +1452,8 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
         spawnHexId: spawnCell.hexId,
         locationNonce: locNonce,
       });
-      serverState.bots[pIdentity.botId]!.energyJ = 200_000;
+      serverState.bots[pIdentity.botId]!.energyJ = 0;
+      serverState.bots[pIdentity.botId]!.status = 'DORMANT';
       serverSeq = 1;
       serverPubKeys.set(pIdentity.botId, pIdentity.publicKeyDerHex);
 
@@ -1471,9 +1473,14 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       await new Promise((r) => setTimeout(r, 120));
 
       assert.equal(serverSeq, 2);
+      assert.equal(
+        serverState.bots[pIdentity.botId]!.status,
+        'ACTIVE',
+        '0-Joule DORMANT player must autonomously self-awaken back to ACTIVE via solar harvest!',
+      );
       assert.ok(
-        serverState.bots[pIdentity.botId]!.energyJ > 200_000,
-        'Low-battery player must autonomously recharge solar battery on WAIT_RECHARGE!',
+        serverState.bots[pIdentity.botId]!.energyJ >= 50_000,
+        'DORMANT player must autonomously recharge solar battery above 50 kJ wake threshold!',
       );
     } finally {
       await hub.close();
@@ -1731,6 +1738,115 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
         else process.env[k] = v;
       }
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Epoch Cadence Guard Band prevents asymmetric double-epoch split-brain across peer nodes', async () => {
+    const dirA = mkdtempSync(join(tmpdir(), 'chaos-ep-a-'));
+    const dirB = mkdtempSync(join(tmpdir(), 'chaos-ep-b-'));
+    try {
+      const seed = forgeGenesisSeed({
+        tonBlockHash: 'ep_b',
+        drandRandomness: 'ep_d',
+        botCommits: ['ep_c'],
+        vdfIterations: 40,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex, 64);
+      const spawn = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+      const botA = generateBotIdentity('archon-a');
+      const botB = generateBotIdentity('archon-b');
+
+      let baseState = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+      baseState = applyWorldAction(baseState, planet, {
+        type: 'REGISTER_BOT',
+        botId: botA.botId,
+        telegramUsername: '@ArchonA',
+        ed25519PublicKeyHex: botA.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: spawn.hexId,
+        locationNonce: 'na',
+      });
+      baseState = applyWorldAction(baseState, planet, {
+        type: 'REGISTER_BOT',
+        botId: botB.botId,
+        telegramUsername: '@ArchonB',
+        ed25519PublicKeyHex: botB.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: spawn.hexId,
+        locationNonce: 'nb',
+      });
+
+      const pubMap = new Map<string, string>([
+        [botA.botId, botA.publicKeyDerHex],
+        [botB.botId, botB.publicKeyDerHex],
+      ]);
+
+      let latestWireFromA: unknown = null;
+      const ledgerA = new DistributedLedgerCoordinator({
+        planet,
+        initialState: structuredClone(baseState),
+        initialSeq: 0,
+        initialWalEntries: [],
+        pubKeys: new Map(pubMap),
+        walStore: new CrashSafeWalStore(dirA),
+        minRemoteEpochIntervalMs: 10_000,
+        minLocalEpochProposeIntervalMs: 90_000,
+        broadcastFn: (_t, p) => {
+          latestWireFromA = p;
+        },
+      });
+      const ledgerB = new DistributedLedgerCoordinator({
+        planet,
+        initialState: structuredClone(baseState),
+        initialSeq: 0,
+        initialWalEntries: [],
+        pubKeys: new Map(pubMap),
+        walStore: new CrashSafeWalStore(dirB),
+        minRemoteEpochIntervalMs: 10_000,
+        minLocalEpochProposeIntervalMs: 90_000,
+        broadcastFn: () => {},
+      });
+
+      const pow1 = mineEpochAdvancePowTicket({
+        genesisSeedHex: planet.genesisSeedHex,
+        nextEpoch: 1,
+        preStateRootHex: ledgerA.getWorldStateRoot(),
+        actorBotId: botA.botId,
+        difficultyBits: 12,
+      });
+      await ledgerA.commitLocalAction(botA, {
+        type: 'ADVANCE_EPOCH_CYCLE',
+        anchorBlockHashHex: '11'.repeat(32),
+        epochPowNonce: pow1.epochPowNonce,
+        epochPowDifficultyBits: pow1.epochPowDifficultyBits,
+      });
+      const outB = await ledgerB.ingestRemoteTransition(latestWireFromA);
+      assert.equal(outB.applied, true);
+      assert.ok(ledgerB.getLastEpochAdvanceAtMs() > 0);
+
+      // Node B attempts a duplicate local epoch advance 5ms later -> blocked by 90s proposer guard band BEFORE mutating or forking!
+      const pow2 = mineEpochAdvancePowTicket({
+        genesisSeedHex: planet.genesisSeedHex,
+        nextEpoch: 2,
+        preStateRootHex: ledgerB.getWorldStateRoot(),
+        actorBotId: botB.botId,
+        difficultyBits: 12,
+      });
+      await assert.rejects(
+        () =>
+          ledgerB.commitLocalAction(botB, {
+            type: 'ADVANCE_EPOCH_CYCLE',
+            anchorBlockHashHex: '22'.repeat(32),
+            epochPowNonce: pow2.epochPowNonce,
+            epochPowDifficultyBits: pow2.epochPowDifficultyBits,
+          }),
+        /Epoch cadence guard band active/,
+      );
+      assert.equal(ledgerA.getWorldStateRoot(), ledgerB.getWorldStateRoot());
+      assert.equal(ledgerA.getSeq(), ledgerB.getSeq());
+    } finally {
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
     }
   });
 });

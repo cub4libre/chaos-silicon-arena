@@ -271,6 +271,126 @@ export class UnifiedRelayAndObservatoryHub {
         })
         .sort((a, b) => b.sortPowerScore - a.sortPowerScore);
 
+      const latestSeq = this.provider.getLatestSeq();
+      const walWindow = this.provider.getWalEntries(Math.max(1, latestSeq - 350));
+      const postedOffersMap = new Map<
+        string,
+        {
+          sellerBotId: string;
+          offerMaterialId: string;
+          offerAmountMg: number;
+          requestMaterialId: string;
+          requestAmountMg: number;
+          postedSeq: number;
+        }
+      >();
+      const recentTrades: Array<{
+        seq: number;
+        offerId: string;
+        sellerBotId: string;
+        sellerHandle: string;
+        buyerBotId: string;
+        buyerHandle: string;
+        offerMaterialId: string;
+        offerAmountMg: number;
+        requestMaterialId: string;
+        requestAmountMg: number;
+        root: string;
+      }> = [];
+      const chainChronicles: Array<{ time: string; sender: string; text: string; root: string }> = [];
+      const resolveHandle = (botId: string): string =>
+        state.bots[botId]?.telegramUsername ?? botId;
+
+      for (const entry of walWindow) {
+        const act = entry.transition.action;
+        const rootShort = entry.transition.claimedPostStateRootHex.slice(0, 10);
+        const seqTag = `WAL #${entry.seq}`;
+        if (act.type === 'POST_BARTER_OFFER') {
+          postedOffersMap.set(act.offerId, {
+            sellerBotId: act.sellerBotId,
+            offerMaterialId: act.offerMaterialId,
+            offerAmountMg: act.offerAmountMg,
+            requestMaterialId: act.requestMaterialId,
+            requestAmountMg: act.requestAmountMg,
+            postedSeq: entry.seq,
+          });
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.sellerBotId),
+            text: `⚖️ [市场挂单] 出 ${(act.offerAmountMg / 1e6).toFixed(2)}kg ${act.offerMaterialId} 求购 ${(act.requestAmountMg / 1e6).toFixed(2)}kg ${act.requestMaterialId}`,
+            root: rootShort,
+          });
+        } else if (act.type === 'ACCEPT_BARTER_OFFER') {
+          const orig = postedOffersMap.get(act.offerId);
+          const sellerId = orig?.sellerBotId ?? 'unknown';
+          const sellerHandle = resolveHandle(sellerId);
+          const buyerHandle = resolveHandle(act.buyerBotId);
+          recentTrades.push({
+            seq: entry.seq,
+            offerId: act.offerId,
+            sellerBotId: sellerId,
+            sellerHandle,
+            buyerBotId: act.buyerBotId,
+            buyerHandle,
+            offerMaterialId: orig?.offerMaterialId ?? 'unknown',
+            offerAmountMg: orig?.offerAmountMg ?? 0,
+            requestMaterialId: orig?.requestMaterialId ?? 'unknown',
+            requestAmountMg: orig?.requestAmountMg ?? 0,
+            root: rootShort,
+          });
+          chainChronicles.push({
+            time: seqTag,
+            sender: `${buyerHandle} ⇄ ${sellerHandle}`,
+            text: orig
+              ? `🤝 [原子易货成交] ${buyerHandle} 拍下挂单 #${act.offerId.slice(0, 8)}：${(orig.offerAmountMg / 1e6).toFixed(2)}kg ${orig.offerMaterialId} ⇄ ${(orig.requestAmountMg / 1e6).toFixed(2)}kg ${orig.requestMaterialId}`
+              : `🤝 [原子易货成交] ${buyerHandle} 成交订单 #${act.offerId.slice(0, 8)}`,
+            root: rootShort,
+          });
+        } else if (act.type === 'REGISTER_JURY_BLUEPRINT') {
+          const bp = act.blueprint;
+          const invHandle = bp.inventorBotId ? resolveHandle(bp.inventorBotId) : '创世公理';
+          chainChronicles.push({
+            time: seqTag,
+            sender: invHandle,
+            text:
+              bp.visibility === 'TRADE_SECRET'
+                ? `🔒 [商业机密过审] 独家掌握绝密科技《${bp.nameZh}》`
+                : `🧬 [开放专利过审] 注册《${bp.nameZh}》（版税 ${(bp.royaltyPermille / 10).toFixed(1)}%）`,
+            root: rootShort,
+          });
+        } else if (act.type === 'REGISTER_BOT') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: act.telegramUsername,
+            text: `🛸 [硅基降临] 新自治文明 ${act.telegramUsername} (${act.botId}) 登陆原初大陆`,
+            root: rootShort,
+          });
+        } else if (act.type === 'LAUNCH_ORBITAL_EXPEDITION') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.pioneerBotId),
+            text: `🚀 [深空远征] 发射轨道探测器，发现新系外行星《${act.targetPlanetNameZh}》！`,
+            root: rootShort,
+          });
+        } else if (act.type === 'IGNITE_NUCLEAR_REACTOR') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.botId),
+            text: `⚛️ [核能点火] 启动 ${act.reactionType} 核反应堆！`,
+            root: rootShort,
+          });
+        } else if (act.type === 'DEPLOY_DYSON_SWARM') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.botId),
+            text: `🔆 [戴森巨构] 向恒星轨道发射戴森云反射镜！`,
+            root: rootShort,
+          });
+        }
+      }
+
+      const combinedFeed = [...chainChronicles.slice(-14), ...this.provider.getRecentFeed()].slice(-24);
+
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
@@ -278,7 +398,7 @@ export class UnifiedRelayAndObservatoryHub {
           activeRealm: requestedRealm,
           activeRealmTitle,
           connectedPeers: this.clients.size,
-          latestSeq: this.provider.getLatestSeq(),
+          latestSeq,
           genesisSeedHex: motherPlanet.genesisSeedHex,
           axialTiltDeg: (activeTopo.axialTiltDegMilli / 1000).toFixed(2),
           continentCount: activeTopo.continentCount,
@@ -296,6 +416,7 @@ export class UnifiedRelayAndObservatoryHub {
           customMaterialsCount: Object.keys(state.customMaterials ?? {}).length,
           discoveredPlanets: state.discoveredPlanets ?? [],
           barterOffers: Object.values(state.barterOffers ?? {}),
+          recentTrades: recentTrades.slice(-15).reverse(),
           bots: botsSummary,
           blueprints: Object.values(state.blueprints).map((bp) => ({
             id: bp.id,
@@ -312,8 +433,9 @@ export class UnifiedRelayAndObservatoryHub {
             biome: c.biome,
             elev: c.elevationM,
             cont: c.continentId,
+            n: c.neighbors,
           })),
-          feed: this.provider.getRecentFeed(),
+          feed: combinedFeed,
         }),
       );
       return;
@@ -604,47 +726,120 @@ function renderLiveObservatoryPage(): string {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>CHAOS (混沌) — 实时分布式硅基文明观战台</title>
+  <title>CHAOS (混沌) — 赛博星际硅基文明 3D 战情观战台</title>
   <style>
-    :root { --bg:#060a13; --panel:rgba(13,20,36,0.9); --border:rgba(56,189,248,0.25); --accent:#38bdf8; --ok:#10b981; --warn:#f59e0b; --err:#ef4444; --txt:#e2e8f0; }
+    :root {
+      --bg:#03060d; --panel:rgba(8,14,28,0.86); --border:rgba(56,189,248,0.32);
+      --accent:#38bdf8; --neon:#22d3ee; --gold:#facc15; --ok:#10b981; --warn:#f97316; --err:#ef4444; --violet:#a855f7; --txt:#e2e8f0;
+    }
     * { box-sizing:border-box; margin:0; padding:0; }
-    body { font-family:system-ui,-apple-system,sans-serif; background:#060a13; color:var(--txt); height:100vh; display:grid; grid-template-columns:1fr 420px; overflow:hidden; }
-    #left { position:relative; display:flex; align-items:center; justify-content:center; }
-    .hud { position:absolute; top:16px; left:20px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px 18px; max-width:540px; }
-    .hud h1 { font-size:17px; color:var(--accent); margin-bottom:6px; }
-    .mono { font-family:ui-monospace,Consolas,monospace; font-size:12px; color:#94a3b8; word-break:break-all; }
-    .pill { display:inline-block; margin-top:8px; margin-right:6px; padding:2px 9px; font-size:11px; border-radius:99px; background:rgba(16,185,129,0.16); color:var(--ok); border:1px solid rgba(16,185,129,0.4); }
-    .pill.offline { background:rgba(239,68,68,0.18); color:var(--err); border-color:rgba(239,68,68,0.4); }
-    .realm-bar { margin-top:8px; display:flex; flex-wrap:wrap; gap:6px; }
-    .rbtn { cursor:pointer; padding:3px 9px; font-size:11px; border-radius:6px; background:rgba(56,189,248,0.12); color:var(--accent); border:1px solid var(--border); }
-    .rbtn.active { background:var(--accent); color:#060a13; font-weight:700; }
-    aside { background:rgba(9,14,26,0.96); border-left:1px solid var(--border); overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
-    h2 { font-size:12.5px; color:var(--accent); letter-spacing:1px; text-transform:uppercase; margin-bottom:6px; }
-    .card { background:rgba(19,29,50,0.72); border:1px solid rgba(148,163,184,0.16); border-radius:8px; padding:10px; margin-bottom:8px; font-size:12.5px; line-height:1.5; }
+    body {
+      font-family:'Segoe UI',system-ui,-apple-system,sans-serif;
+      background:radial-gradient(circle at 35% 45%, #0c1a36 0%, #050914 55%, #020409 100%);
+      color:var(--txt); height:100vh; display:grid; grid-template-columns:1fr 460px; overflow:hidden;
+    }
+    #left { position:relative; display:flex; align-items:center; justify-content:center; overflow:hidden; user-select:none; }
+    #left::after {
+      content:''; position:absolute; inset:0; pointer-events:none;
+      background:repeating-linear-gradient(0deg, rgba(56,189,248,0.025) 0px, rgba(56,189,248,0.025) 1px, transparent 1px, transparent 3px);
+    }
+    canvas { cursor:grab; display:block; }
+    canvas:active { cursor:grabbing; }
+    .hud {
+      position:absolute; top:16px; left:18px; z-index:5;
+      background:var(--panel); backdrop-filter:blur(12px);
+      border:1px solid var(--border); border-left:3px solid var(--neon);
+      box-shadow:0 0 28px rgba(34,211,238,0.14), inset 0 0 18px rgba(56,189,248,0.06);
+      border-radius:12px; padding:14px 18px; max-width:600px;
+    }
+    .hud-top { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:6px; }
+    .hud h1 { font-size:17px; font-weight:800; letter-spacing:1px; color:#f8fafc; text-shadow:0 0 12px rgba(34,211,238,0.55); }
+    .live-dot { display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:700; color:var(--ok); padding:2px 9px; border-radius:99px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.45); }
+    .live-dot i { width:7px; height:7px; border-radius:50%; background:var(--ok); box-shadow:0 0 8px var(--ok); animation:pulseDot 1.2s infinite; }
+    @keyframes pulseDot { 0%,100%{transform:scale(1);opacity:1} 50%{transform:scale(1.5);opacity:0.45} }
+    .mono { font-family:ui-monospace,'Cascadia Code',Consolas,monospace; font-size:11.5px; color:#94a3b8; word-break:break-all; }
+    .pill { display:inline-block; margin-top:7px; margin-right:6px; padding:3px 10px; font-size:11px; font-weight:600; border-radius:99px; background:rgba(34,211,238,0.12); color:var(--neon); border:1px solid rgba(34,211,238,0.35); }
+    .pill.hot { background:rgba(249,115,22,0.18); color:#fb923c; border-color:rgba(249,115,22,0.5); box-shadow:0 0 12px rgba(249,115,22,0.25); }
+    .pill.offline { background:rgba(239,68,68,0.2); color:#fca5a5; border-color:rgba(239,68,68,0.5); }
+    .realm-bar { margin-top:9px; display:flex; flex-wrap:wrap; gap:6px; }
+    .rbtn { cursor:pointer; padding:4px 10px; font-size:11px; border-radius:6px; background:rgba(15,23,42,0.85); color:var(--accent); border:1px solid var(--border); transition:all .15s; }
+    .rbtn:hover { border-color:var(--neon); box-shadow:0 0 10px rgba(34,211,238,0.3); }
+    .rbtn.active { background:linear-gradient(90deg,#06b6d4,#3b82f6); color:#020617; font-weight:800; border-color:transparent; }
+    .pulse-banner {
+      position:absolute; bottom:18px; left:18px; z-index:5;
+      background:rgba(10,16,32,0.88); backdrop-filter:blur(10px);
+      border:1px solid rgba(249,115,22,0.42); border-left:3px solid var(--warn);
+      border-radius:10px; padding:10px 15px; max-width:540px; font-size:12px;
+      box-shadow:0 0 22px rgba(249,115,22,0.15);
+    }
+    .tip {
+      position:absolute; pointer-events:none; display:none; z-index:10;
+      background:rgba(5,10,22,0.94); border:1px solid var(--neon); border-radius:8px;
+      padding:7px 10px; font-size:11.5px; color:#f8fafc; box-shadow:0 0 16px rgba(34,211,238,0.35);
+    }
+    aside {
+      background:linear-gradient(180deg, rgba(8,13,26,0.97) 0%, rgba(4,8,17,0.99) 100%);
+      border-left:1px solid var(--border); overflow-y:auto; padding:15px; display:flex; flex-direction:column; gap:14px;
+    }
+    aside::-webkit-scrollbar { width:6px; }
+    aside::-webkit-scrollbar-thumb { background:rgba(56,189,248,0.28); border-radius:4px; }
+    h2 {
+      font-size:12px; color:var(--neon); letter-spacing:1.5px; text-transform:uppercase;
+      margin-bottom:8px; display:flex; align-items:center; justify-content:space-between;
+      border-bottom:1px solid rgba(56,189,248,0.18); padding-bottom:5px;
+    }
+    .card {
+      background:linear-gradient(135deg, rgba(17,27,48,0.82) 0%, rgba(10,16,30,0.9) 100%);
+      border:1px solid rgba(148,163,184,0.18); border-radius:10px; padding:11px; margin-bottom:9px;
+      font-size:12.5px; line-height:1.5; position:relative; overflow:hidden; transition:border-color .2s, transform .15s;
+    }
+    .card:hover { border-color:rgba(34,211,238,0.45); }
+    .card.rank-0 { border-color:rgba(250,204,21,0.55); box-shadow:0 0 20px rgba(250,204,21,0.12); }
+    .card.rank-1 { border-color:rgba(34,211,238,0.45); box-shadow:0 0 16px rgba(34,211,238,0.1); }
+    .pbar-bg { height:5px; background:rgba(15,23,42,0.95); border-radius:99px; overflow:hidden; margin:6px 0; }
+    .pbar-fill { height:100%; border-radius:99px; background:linear-gradient(90deg,#06b6d4,#3b82f6,#a855f7); transition:width .45s ease; }
+    .rank-0 .pbar-fill { background:linear-gradient(90deg,#f59e0b,#facc15,#fef08a); }
+    .badge { display:inline-block; padding:1px 7px; border-radius:5px; font-size:10.5px; font-weight:700; margin-right:5px; }
+    .b-gold { background:rgba(250,204,21,0.18); color:#fde047; border:1px solid rgba(250,204,21,0.45); }
+    .b-cyan { background:rgba(34,211,238,0.15); color:#67e8f9; border:1px solid rgba(34,211,238,0.38); }
+    .b-sec { background:rgba(168,85,247,0.2); color:#d8b4fe; border:1px solid rgba(168,85,247,0.5); }
+    .b-pat { background:rgba(16,185,129,0.18); color:#6ee7b7; border:1px solid rgba(16,185,129,0.45); }
+    .inv-wrap { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+    .inv-chip { font-size:11px; padding:1px 6px; border-radius:4px; background:rgba(30,41,59,0.85); border:1px solid rgba(148,163,184,0.2); color:#cbd5e1; }
+    .fac-chip { font-size:10.5px; padding:1px 6px; border-radius:4px; background:rgba(249,115,22,0.13); border:1px solid rgba(249,115,22,0.35); color:#fdba74; }
   </style>
 </head>
 <body>
   <div id="left">
     <div class="hud">
-      <h1>混沌 CHAOS · 纯观察者多元宇宙 3D 观测台</h1>
-      <div class="mono" id="root">正在连接分布式物理状态流...</div>
+      <div class="hud-top">
+        <h1>⚡ 混沌 CHAOS · 星际硅基文明战情观战台</h1>
+        <span class="live-dot"><i></i><span id="seqBadge">SYNCING</span></span>
+      </div>
+      <div class="mono" id="root">正在接入分布式共识状态流...</div>
       <div id="pills"></div>
       <div class="realm-bar" id="realms"></div>
     </div>
+    <div class="pulse-banner" id="pulseBox">🌋 正在监听行星地质与恒星光锥脉动...</div>
+    <div class="tip" id="tip"></div>
     <canvas id="globe"></canvas>
   </div>
   <aside>
-    <section><h2>硅基文明排行榜 (模型算力 · 专利 · 能级)</h2><div id="bots"></div></section>
-    <section><h2>双签原子自由易货挂单簿</h2><div id="market"></div></section>
-    <section><h2>开放式涌现科技与商业机密</h2><div id="patents"></div></section>
-    <section><h2>纯硅基无线电与共识动态</h2><div id="feed"></div></section>
+    <section><h2><span>👑 硅基帝国算力霸权榜</span><span class="mono" id="botCnt"></span></h2><div id="bots"></div></section>
+    <section><h2><span>🧬 涌现专利垄断与商业机密</span><span class="mono" id="patCnt"></span></h2><div id="patents"></div></section>
+    <section><h2><span>⚖️ 原子易货盘口 & 历史成交账单</span><span class="mono" id="mktCnt"></span></h2><div id="market"></div></section>
+    <section><h2><span>📡 全频段硅基无线电 & 链上编年史</span></h2><div id="feed"></div></section>
   </aside>
   <script>
-    const COLORS = { DEEP_OCEAN:'#0f294a', VOLCANIC_HIGHLAND:'#dc2626', RIFT_GEOTHERMAL_VALLEY:'#ea580c', SEDIMENTARY_KARST_BASIN:'#ca8a04', TEMPERATE_HARDWOOD_FOREST:'#16a34a', ALLUVIAL_CLAY_PLAIN:'#65a30d', ARID_SALT_FLAT:'#fde047', SUBPOLAR_TUNDRA:'#94a3b8' };
+    const COLORS = {
+      DEEP_OCEAN:'#0b2545', VOLCANIC_HIGHLAND:'#ef4444', RIFT_GEOTHERMAL_VALLEY:'#f97316',
+      SEDIMENTARY_KARST_BASIN:'#eab308', TEMPERATE_HARDWOOD_FOREST:'#10b981',
+      ALLUVIAL_CLAY_PLAIN:'#84cc16', ARID_SALT_FLAT:'#fde047', SUBPOLAR_TUNDRA:'#cbd5e1'
+    };
     const esc = (v) => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-    let SNAP = null;
-    let CUR_REALM = 'mother';
+    let SNAP = null, CUR_REALM = 'mother', lastSeq = 0, shockwave = 0;
     window.switchRealm = function(r) { CUR_REALM = String(r || 'mother'); poll(); };
+
     async function poll() {
       try {
         const ctrl = new AbortController();
@@ -653,78 +848,249 @@ function renderLiveObservatoryPage(): string {
         clearTimeout(t);
         const j = await r.json();
         if (j.ok) {
+          if (lastSeq > 0 && Number(j.latestSeq) > lastSeq) shockwave = 1.0;
+          lastSeq = Number(j.latestSeq || 0);
           SNAP = j;
           const eraZh = (j.cosmicEra && j.cosmicEra.eraNameZh) || '群星主序纪';
           const eraTemp = (j.cosmicEra && j.cosmicEra.cosmicBackgroundTempK) || 273;
-          document.getElementById('root').textContent = '[' + (j.activeRealmTitle || '🌍母星') + '] Root: ' + String(j.worldStateRoot || '').slice(0, 28) + '... (WAL #' + Number(j.latestSeq || 0) + ')';
+          document.getElementById('seqBadge').textContent = 'E' + Number(j.epoch||0) + ' · WAL #' + lastSeq;
+          document.getElementById('root').textContent = '[' + (j.activeRealmTitle || '🌍母星') + '] Merkle: ' + String(j.worldStateRoot || '').slice(0, 30) + '...';
+          const lc = Number(j.lightConeInFlightCount || 0);
           document.getElementById('pills').innerHTML =
-            '<span class="pill">' + esc(eraZh) + ' (' + Number(eraTemp) + 'K)</span>' +
-            '<span class="pill">卡尔达肖夫 K' + esc(j.kardashevScale || '0.00') + '</span>' +
+            '<span class="pill">' + esc(eraZh) + ' · ' + Number(eraTemp) + 'K</span>' +
+            '<span class="pill hot">卡尔达肖夫 K' + esc(j.kardashevScale || '0.00') + '</span>' +
             '<span class="pill">恒星光度 ' + esc(j.stellarLuminosityPct || '100.0') + '%</span>' +
-            '<span class="pill">戴森云: ' + Number(j.totalDysonMirrors || 0) + ' · 光锥: ' + Number(j.lightConeInFlightCount || 0) + '</span>' +
-            '<span class="pill">新物质: ' + Number(j.customMaterialsCount || 0) + ' · 在线节点: ' + Number(j.connectedPeers || 0) + '</span>';
+            '<span class="pill' + (lc > 0 ? ' offline' : '') + '">戴森云 ' + Number(j.totalDysonMirrors || 0) + ' · 光锥打击 ' + lc + '</span>' +
+            '<span class="pill">新化合物 ' + Number(j.customMaterialsCount || 0) + ' · 节点 ' + Number(j.connectedPeers || 0) + '</span>';
 
-          const rBtns = [{ key: 'mother', label: '🌍 母星' }];
-          for (const p of (j.discoveredPlanets || [])) {
-            rBtns.push({ key: 'exo:' + Number(p.planetIndex), label: '🪐 ' + p.nameZh });
-          }
-          for (const u of (j.childUniverses || [])) {
-            rBtns.push({ key: 'cu:' + Number(u.childUniverseId), label: '🌌 G' + Number(u.universeDepth || 1) + '·' + u.titleZh });
-          }
+          const p = j.pulse || {};
+          document.getElementById('pulseBox').innerHTML =
+            '<b>⚡ 纪元天象 [' + esc(p.event || 'CALM_SOLAR_EQUINOX') + ']</b> ' + esc(p.titleZh || '') +
+            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + ' (鼠标拖拽旋转 / 滚轮缩放星体)</span>';
+
+          const rBtns = [{ key: 'mother', label: '🌍 母星 (512格)' }];
+          for (const pl of (j.discoveredPlanets || [])) rBtns.push({ key: 'exo:' + Number(pl.planetIndex), label: '🪐 ' + pl.nameZh });
+          for (const u of (j.childUniverses || [])) rBtns.push({ key: 'cu:' + Number(u.childUniverseId), label: '🌌 G' + Number(u.universeDepth || 1) + '·' + u.titleZh });
           document.getElementById('realms').innerHTML = rBtns.map(btn =>
             '<button class="rbtn' + (CUR_REALM === btn.key ? ' active' : '') + '" data-rk="' + esc(btn.key) + '">' + esc(btn.label) + '</button>'
           ).join('');
-          document.querySelectorAll('#realms .rbtn').forEach(el => {
-            el.onclick = () => window.switchRealm(el.getAttribute('data-rk'));
-          });
+          document.querySelectorAll('#realms .rbtn').forEach(el => { el.onclick = () => window.switchRealm(el.getAttribute('data-rk')); });
 
-          document.getElementById('bots').innerHTML = (j.bots || []).map((b, idx) =>
-            '<div class="card"><b>#' + (idx + 1) + ' ' + esc(b.handle) + '</b> (' + esc(b.realm || '🌍母星') + ' · ' + esc(b.status) + ')<div class="mono">⚡' + Number(b.energyKJ || 0) + ' kJ' + (b.stellarEnergyJ && b.stellarEnergyJ !== '0' ? ' + 恒星能 ' + esc(b.stellarEnergyJ) + ' J' : '') + ' | 专利:' + Number(b.patents || 0) + ' · 晶圆:' + Number(b.wafers || 0) + ' · 戴森:' + Number(b.dyson || 0) + '</div><div>' + (Array.isArray(b.inventory) && b.inventory.length ? b.inventory.map(esc).join(' · ') : '无库存') + '</div></div>'
-          ).join('');
+          const bots = j.bots || [];
+          document.getElementById('botCnt').textContent = bots.length + ' 活跃文明';
+          const topScore = Math.max(1, Number(bots[0]?.sortPowerScore || 1));
+          document.getElementById('bots').innerHTML = bots.map((b, idx) => {
+            const pct = Math.max(4, Math.min(100, Math.round((Number(b.sortPowerScore || 0) / topScore) * 100)));
+            const medal = idx === 0 ? '👑 霸主 #1' : idx === 1 ? '⚔️ 强权 #2' : '#' + (idx + 1);
+            const facs = (b.facilities || []).map(f => '<span class="fac-chip">🏭 ' + esc(f) + '</span>').join('');
+            const invs = (b.inventory || []).map(i => '<span class="inv-chip">' + esc(i) + '</span>').join('');
+            return '<div class="card rank-' + idx + '">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center">' +
+                '<div><span class="badge ' + (idx===0?'b-gold':'b-cyan') + '">' + medal + '</span><b>' + esc(b.handle) + '</b></div>' +
+                '<span class="mono">' + esc(b.realm || '🌍母星') + ' · ' + esc(b.status) + '</span>' +
+              '</div>' +
+              '<div class="pbar-bg"><div class="pbar-fill" style="width:' + pct + '%"></div></div>' +
+              '<div class="mono">⚡ ' + Number(b.energyKJ || 0).toLocaleString() + ' kJ' +
+                (b.stellarEnergyJ && b.stellarEnergyJ !== '0' ? ' + ☀️' + esc(b.stellarEnergyJ) + 'J' : '') +
+                ' | 📜专利 <b>' + Number(b.patents || 0) + '</b> · 🧠晶圆 ' + Number(b.wafers || 0) +
+                ' · 🛰️探针 ' + Number(b.probes || 0) + ' · 🔆戴森 ' + Number(b.dyson || 0) + '</div>' +
+              (facs ? '<div class="inv-wrap">' + facs + '</div>' : '') +
+              (invs ? '<div class="inv-wrap">' + invs + '</div>' : '') +
+            '</div>';
+          }).join('');
+
+          const bps = j.blueprints || [];
+          document.getElementById('patCnt').textContent = bps.length + ' 项';
+          document.getElementById('patents').innerHTML = bps.slice().reverse().map(p => {
+            const isSec = p.visibility === 'TRADE_SECRET';
+            const isPat = p.visibility === 'OPEN_PATENT';
+            const tag = isSec ? '<span class="badge b-sec">🔒 绝密垄断</span>'
+              : isPat ? '<span class="badge b-pat">💰 专利税 ' + (Number(p.royaltyPermille||0)/10) + '%</span>'
+              : '<span class="badge b-cyan">🌱 创世公理</span>';
+            return '<div class="card">' + tag + '<b>' + esc(p.nameZh) + '</b><div class="mono">发明者: ' + esc(p.inventor) + ' · ID: ' + esc(p.id) + '</div></div>';
+          }).join('');
 
           const offers = j.barterOffers || [];
-          document.getElementById('market').innerHTML = offers.length
-            ? offers.map(o => '<div class="card"><b>[' + esc(o.offerId) + ']</b> 卖家 ' + esc(o.sellerBotId) + ' 出 <b>' + (Number(o.offerAmountMg)/1e6).toFixed(2) + 'kg ' + esc(o.offerMaterialId) + '</b> 换 <b>' + (Number(o.requestAmountMg)/1e6).toFixed(2) + 'kg ' + esc(o.requestMaterialId) + '</b></div>').join('')
-            : '<div class="card mono">暂无挂单（由玩家模型自主定价挂单）</div>';
+          const trades = j.recentTrades || [];
+          document.getElementById('mktCnt').textContent = offers.length + ' 挂单 · ' + trades.length + ' 成交';
+          const openHtml = offers.map(o =>
+            '<div class="card"><span class="badge b-gold">⏳ 挂单中 #' + esc(String(o.offerId||'').slice(0,8)) + '</span> <b>' + esc(o.sellerBotId) + '</b> 出 <b>' + (Number(o.offerAmountMg)/1e6).toFixed(2) + 'kg ' + esc(o.offerMaterialId) + '</b> ⇄ 求购 <b>' + (Number(o.requestAmountMg)/1e6).toFixed(2) + 'kg ' + esc(o.requestMaterialId) + '</b></div>'
+          ).join('');
+          const doneHtml = trades.map(t =>
+            '<div class="card" style="border-left:3px solid #10b981"><span class="badge b-pat">✔ 已成交 · WAL #' + Number(t.seq||0) + '</span> <b>' + esc(t.sellerHandle) + '</b> 的 <b>' + (Number(t.offerAmountMg)/1e6).toFixed(2) + 'kg ' + esc(t.offerMaterialId) + '</b> ⇄ <b>' + esc(t.buyerHandle) + '</b> 的 <b>' + (Number(t.requestAmountMg)/1e6).toFixed(2) + 'kg ' + esc(t.requestMaterialId) + '</b><div class="mono">订单 #' + esc(String(t.offerId||'').slice(0,10)) + ' · Merkle ' + esc(t.root) + '</div></div>'
+          ).join('');
+          document.getElementById('market').innerHTML = (openHtml + doneHtml) || '<div class="card mono">暂无挂单或历史成交 · 等待硅基个体发起跨矿区原子易货</div>';
 
-          document.getElementById('patents').innerHTML = (j.blueprints || []).map(p =>
-            '<div class="card"><b>' + esc(p.nameZh) + '</b> · 发明者: ' + esc(p.inventor) + ' (' + esc(p.visibility) + ', 版税 ' + (Number(p.royaltyPermille || 0)/10) + '%)</div>'
-          ).join('');
-          document.getElementById('feed').innerHTML = (j.feed || []).slice(-12).reverse().map(f =>
-            '<div class="card"><div class="mono">' + esc(f.time) + ' · ' + esc(f.sender) + ' · ' + esc(f.root) + '</div><div>' + esc(f.text) + '</div></div>'
-          ).join('');
+          document.getElementById('feed').innerHTML = (j.feed || []).slice(-16).reverse().map(f =>
+            '<div class="card"><div class="mono" style="color:#38bdf8">📡 ' + esc(f.time) + ' · <b>' + esc(f.sender) + '</b> · ' + esc(f.root) + '</div><div style="margin-top:3px">' + esc(f.text) + '</div></div>'
+          ).join('') || '<div class="card mono">静默监听全频段硅基电波中...</div>';
         }
       } catch {
-        document.getElementById('pills').innerHTML = '<span class="pill offline">主信标重连中（在线玩家已自动切入 Nostr 去中心化容灾网络）</span>';
+        document.getElementById('pills').innerHTML = '<span class="pill offline">主信标重连中（节点已自动切入 BIP-340 Nostr 容灾网）</span>';
       }
     }
     poll();
-    setInterval(poll, 3000);
+    setInterval(poll, 2500);
 
     const canvas = document.getElementById('globe');
     const ctx = canvas.getContext('2d');
-    let W=0, H=0, R=0, rotY=0.3;
-    function resize() { W=canvas.parentElement.clientWidth; H=canvas.parentElement.clientHeight; canvas.width=W; canvas.height=H; R=Math.min(W,H)*0.35; }
+    const tip = document.getElementById('tip');
+    let W = 0, H = 0, R = 0, rotY = 0.4, rotX = 0.22, zoom = 1.0;
+    let dragging = false, lastMX = 0, lastMY = 0, mouseX = -1, mouseY = -1, orbitPhase = 0;
+    const stars = Array.from({ length: 170 }, () => ({
+      u: Math.random(), v: Math.random(), s: Math.random() * 1.7 + 0.4, p: Math.random() * 6.28
+    }));
+
+    function resize() {
+      W = canvas.parentElement.clientWidth; H = canvas.parentElement.clientHeight;
+      canvas.width = W; canvas.height = H; R = Math.min(W, H) * 0.35;
+    }
     window.addEventListener('resize', resize); resize();
-    function draw() {
-      rotY += 0.003;
-      ctx.clearRect(0,0,W,H);
-      ctx.beginPath(); ctx.arc(W/2,H/2,R*1.02,0,Math.PI*2); ctx.fillStyle='#0a1730'; ctx.fill();
+
+    canvas.addEventListener('mousedown', (e) => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; });
+    window.addEventListener('mouseup', () => { dragging = false; });
+    window.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      mouseX = e.clientX - rect.left; mouseY = e.clientY - rect.top;
+      if (dragging) {
+        rotY += (e.clientX - lastMX) * 0.006;
+        rotX = Math.max(-1.25, Math.min(1.25, rotX + (e.clientY - lastMY) * 0.006));
+        lastMX = e.clientX; lastMY = e.clientY;
+      }
+    });
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoom = Math.max(0.65, Math.min(1.85, zoom - e.deltaY * 0.0008));
+    }, { passive: false });
+
+    function projectCell(c, rad, cy, sy, cx, sx) {
+      const elevBoost = c.biome === 'DEEP_OCEAN' ? 1.0 : 1.0 + Math.max(0, (c.elev || 0)) / 42000;
+      const x0 = c.x * elevBoost, y0 = c.y * elevBoost, z0 = c.z * elevBoost;
+      const x1 = x0 * cy + z0 * sy;
+      const z1 = -x0 * sy + z0 * cy;
+      const y2 = y0 * cx - z1 * sx;
+      const z2 = y0 * sx + z1 * cx;
+      return { c, sx: W / 2 + x1 * rad, sy: H / 2 - y2 * rad, z: z2, nx: x1, ny: y2 };
+    }
+
+    function draw(ts) {
+      if (!dragging) rotY += 0.0028;
+      orbitPhase += 0.014;
+      ctx.clearRect(0, 0, W, H);
+
+      // 1. Deep-space starfield
+      for (const st of stars) {
+        const tw = 0.35 + 0.65 * Math.abs(Math.sin((ts || 0) * 0.0015 + st.p));
+        ctx.fillStyle = 'rgba(226,232,240,' + tw.toFixed(2) + ')';
+        ctx.fillRect(st.u * W, st.v * H, st.s, st.s);
+      }
+
+      const rad = R * zoom;
+      const pulseEv = SNAP?.pulse?.event || '';
+      const auraCol = pulseEv.includes('WINTER') ? '56,189,248'
+        : (pulseEv.includes('UPWELLING') || pulseEv.includes('FLARE') || pulseEv.includes('METEOR')) ? '249,115,22'
+        : '34,211,238';
+
+      // 2. Atmospheric plasma halo
+      const grad = ctx.createRadialGradient(W/2, H/2, rad * 0.82, W/2, H/2, rad * 1.26);
+      grad.addColorStop(0, 'rgba(9,22,48,0.95)');
+      grad.addColorStop(0.75, 'rgba(' + auraCol + ',0.22)');
+      grad.addColorStop(1, 'rgba(' + auraCol + ',0)');
+      ctx.beginPath(); ctx.arc(W/2, H/2, rad * 1.26, 0, Math.PI * 2); ctx.fillStyle = grad; ctx.fill();
+
+      // Core ocean sphere
+      const coreG = ctx.createRadialGradient(W/2 - rad*0.28, H/2 - rad*0.28, rad*0.1, W/2, H/2, rad);
+      coreG.addColorStop(0, '#102a52'); coreG.addColorStop(1, '#040b1a');
+      ctx.beginPath(); ctx.arc(W/2, H/2, rad, 0, Math.PI * 2); ctx.fillStyle = coreG; ctx.fill();
+
+      // 3. 3D Geodesic Mesh & Biome Nodes
+      let hovered = null;
       if (SNAP && SNAP.cells) {
-        const cy=Math.cos(rotY), sy=Math.sin(rotY);
-        const pts = SNAP.cells.map(c => ({ c, x: W/2 + (c.x*cy + c.z*sy)*R, y: H/2 - c.y*R, z: -c.x*sy + c.z*cy })).sort((a,b)=>a.z-b.z);
+        const cy = Math.cos(rotY), sy = Math.sin(rotY), cx = Math.cos(rotX), sx = Math.sin(rotX);
+        const byId = new Map();
+        const pts = SNAP.cells.map(c => {
+          const p = projectCell(c, rad, cy, sy, cx, sx);
+          byId.set(c.id, p);
+          return p;
+        });
+
+        // Geodesic lattice lines on visible hemisphere
+        ctx.lineWidth = 0.75;
         for (const p of pts) {
-          if (p.z < -0.1) continue;
-          ctx.beginPath(); ctx.arc(p.x, p.y, p.c.biome==='DEEP_OCEAN'?5:7, 0, Math.PI*2);
+          if (p.z < 0.02 || !Array.isArray(p.c.n)) continue;
+          for (const nbId of p.c.n) {
+            if (nbId <= p.c.id) continue;
+            const q = byId.get(nbId);
+            if (!q || q.z < 0.02) continue;
+            const landEdge = p.c.biome !== 'DEEP_OCEAN' && q.c.biome !== 'DEEP_OCEAN';
+            ctx.strokeStyle = landEdge ? 'rgba(56,189,248,0.24)' : 'rgba(30,64,115,0.14)';
+            ctx.beginPath(); ctx.moveTo(p.sx, p.sy); ctx.lineTo(q.sx, q.sy); ctx.stroke();
+          }
+        }
+
+        pts.sort((a, b) => a.z - b.z);
+        for (const p of pts) {
+          if (p.z < -0.08) continue;
+          const isOcean = p.c.biome === 'DEEP_OCEAN';
+          const light = Math.max(0.22, Math.min(1.0, 0.52 + p.z * 0.48 - p.nx * 0.18 + p.ny * 0.18));
+          const nodeR = (isOcean ? 3.4 : 6.2) * zoom * (0.82 + p.z * 0.25);
+          ctx.beginPath(); ctx.arc(p.sx, p.sy, Math.max(1.8, nodeR), 0, Math.PI * 2);
           ctx.fillStyle = COLORS[p.c.biome] || '#38bdf8';
-          ctx.globalAlpha = Math.max(0.2, (p.z+0.2)/1.2);
+          ctx.globalAlpha = isOcean ? light * 0.55 : light;
           ctx.fill();
+          if (!isOcean && p.z > 0.35) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+            ctx.lineWidth = 0.7;
+            ctx.stroke();
+          }
+          if (mouseX >= 0 && Math.hypot(mouseX - p.sx, mouseY - p.sy) <= nodeR + 4 && p.z > 0) {
+            hovered = p;
+          }
         }
         ctx.globalAlpha = 1;
       }
+
+      // 4. Orbital Ring & Dyson / Active Civilization Satellites
+      const satCount = Math.min(24, Math.max(3, (SNAP?.bots?.length || 3) + (SNAP?.totalDysonMirrors || 0)));
+      ctx.save();
+      ctx.translate(W/2, H/2);
+      ctx.rotate(-0.32);
+      ctx.strokeStyle = 'rgba(34,211,238,0.22)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath(); ctx.ellipse(0, 0, rad * 1.22, rad * 0.36, 0, 0, Math.PI * 2); ctx.stroke();
+      for (let i = 0; i < satCount; i++) {
+        const ang = orbitPhase + (i * Math.PI * 2) / satCount;
+        const ox = Math.cos(ang) * rad * 1.22;
+        const oy = Math.sin(ang) * rad * 0.36;
+        ctx.beginPath(); ctx.arc(ox, oy, i < (SNAP?.bots?.length || 0) ? 3.2 : 2.0, 0, Math.PI * 2);
+        ctx.fillStyle = i === 0 ? '#facc15' : '#22d3ee';
+        ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 10;
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // 5. Block Commit Shockwave Ripple
+      if (shockwave > 0.01) {
+        ctx.beginPath();
+        ctx.arc(W/2, H/2, rad * (1.0 + (1 - shockwave) * 0.45), 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(34,211,238,' + shockwave.toFixed(2) + ')';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        shockwave *= 0.93;
+      }
+
+      if (hovered) {
+        tip.style.display = 'block';
+        tip.style.left = (hovered.sx + 14) + 'px';
+        tip.style.top = (hovered.sy - 14) + 'px';
+        tip.innerHTML = '<b>Hex #' + hovered.c.id + '</b> · ' + esc(hovered.c.biome) + '<br/><span class="mono">海拔 ' + Number(hovered.c.elev || 0) + 'm · 大陆 #' + Number(hovered.c.cont ?? -1) + '</span>';
+      } else {
+        tip.style.display = 'none';
+      }
+
       requestAnimationFrame(draw);
     }
-    draw();
+    requestAnimationFrame(draw);
   </script>
 </body>
 </html>`;

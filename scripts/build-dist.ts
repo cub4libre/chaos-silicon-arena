@@ -269,8 +269,11 @@ function buildDistributions(): void {
     '',
   ].join('\r\n');
 
-  // Write BOTH `.env` (ready to zip & send directly!) and `.env.example` — contains ZERO secrets!
-  writeFileSync(resolve(playerDir, '.env'), playerReadyEnv, 'utf8');
+  // Write `.env.example` (always updated, ZERO secrets!) and initialize `.env` ONLY if absent so local player keys are never wiped!
+  const targetPlayerEnvPath = resolve(playerDir, '.env');
+  if (!existsSync(targetPlayerEnvPath)) {
+    writeFileSync(targetPlayerEnvPath, playerReadyEnv, 'utf8');
+  }
   writeFileSync(resolve(playerDir, '.env.example'), playerReadyEnv, 'utf8');
 
   writeFileSync(

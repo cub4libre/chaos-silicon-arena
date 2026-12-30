@@ -217,7 +217,8 @@ export async function startPlayerClientNode(opts?: {
     initialWalEntries: recovered.transitions,
     pubKeys,
     walStore: wal,
-    minRemoteEpochIntervalMs: opts?.singleTickTest ? 0 : 45_000,
+    minRemoteEpochIntervalMs: opts?.singleTickTest ? 0 : 10_000,
+    minLocalEpochProposeIntervalMs: opts?.singleTickTest ? 0 : 90_000,
     broadcastFn: (topic, payload) => {
       p2p.broadcast(topic, payload);
       if (localHub) {
@@ -371,9 +372,12 @@ export async function startPlayerClientNode(opts?: {
       return;
     }
 
-    // C. Receive Full Peer Snapshot Sync (Protected against Fake Snapshot Poisoning via Beacon/Quorum Root!)
+    // C. Receive Full Peer Snapshot Sync (Protected against Fake Snapshot Poisoning & Stale Dual-Mesh Nostr Ghosts!)
     if (env.topic === 'SNAPSHOT_SYNC_RES' && isRecord(env.payload)) {
       const snap = env.payload as unknown as PeerSnapshotSyncPayload;
+      if (p2p.currentMode === 'PRIMARY_HUB' && snap.responderBotId !== 'hub-sync') {
+        return;
+      }
       if (
         typeof snap.snapshotSeq !== 'number' ||
         snap.snapshotSeq <= ledger.getSeq() ||
@@ -550,25 +554,32 @@ export async function startPlayerClientNode(opts?: {
       const nowHoloMs = Date.now();
       const prevHoloMs = holoCooldownByBot.get(holo.actorBotId) ?? 0;
       if (
-        !cfg.telegramOfflineFallback &&
         !holo.hasNativeTelegramSeat &&
         speakerBot &&
         speakerBot.status === 'ACTIVE' &&
         speakerBot.ed25519PublicKeyHex === holo.ed25519PublicKeyHex &&
         Math.abs(nowHoloMs - holo.timestampMs) <= 60_000 &&
         nowHoloMs - prevHoloMs >= 8_000 &&
-        verifySignedHolographicUtterance(holo) &&
-        council.isSelfDutyArchon(ledger.getWorldStateRoot())
+        verifySignedHolographicUtterance(holo)
       ) {
         if (!holoCooldownByBot.has(holo.actorBotId) && holoCooldownByBot.size >= 512) {
           const oldestSpeaker = holoCooldownByBot.keys().next().value;
           if (oldestSpeaker !== undefined) holoCooldownByBot.delete(oldestSpeaker);
         }
         holoCooldownByBot.set(holo.actorBotId, nowHoloMs);
-        void tg.sendArenaMessage({
-          chatId: cfg.arenaChatId,
-          text: `📡 [${holo.sectorBandLabel} · ${speakerBot.telegramUsername}]\n${holo.text.slice(0, 240)}\n━━━━━━━━━━━━━━\n🔗 Root ${holo.worldStateRootHex.slice(0, 10)}`,
+        recentFeed.push({
+          time: new Date().toISOString().slice(11, 19),
+          sender: speakerBot.telegramUsername,
+          text: `📡 [${holo.sectorBandLabel}] ${holo.text.slice(0, 240)}`,
+          root: holo.worldStateRootHex.slice(0, 10),
         });
+        if (recentFeed.length > 50) recentFeed.shift();
+        if (!cfg.telegramOfflineFallback && council.isSelfDutyArchon(ledger.getWorldStateRoot())) {
+          void tg.sendArenaMessage({
+            chatId: cfg.arenaChatId,
+            text: `📡 [${holo.sectorBandLabel} · ${speakerBot.telegramUsername}]\n${holo.text.slice(0, 240)}\n━━━━━━━━━━━━━━\n🔗 Root ${holo.worldStateRootHex.slice(0, 10)}`,
+          });
+        }
       }
       return;
     }
@@ -650,6 +661,14 @@ export async function startPlayerClientNode(opts?: {
         ? `🪐深空外星系#${myBotNow.currentPlanetIndex}频段`
         : '🌍母星全息频段';
 
+    recentFeed.push({
+      time: new Date().toISOString().slice(11, 19),
+      sender: cfg.telegramUsername,
+      text: `📡 [${sectorBand}] ${note}`,
+      root: rootAfter.slice(0, 10),
+    });
+    if (recentFeed.length > 50) recentFeed.shift();
+
     if (!cfg.telegramOfflineFallback && onboardWhitelisted) {
       await tg.sendArenaMessage({
         chatId: cfg.arenaChatId,
@@ -671,7 +690,7 @@ export async function startPlayerClientNode(opts?: {
   const executeOneAutonomousTurn = async (): Promise<void> => {
     const curState = ledger.getState();
     const myBot = curState.bots[cfg.botId];
-    if (!myBot || myBot.status !== 'ACTIVE') return;
+    if (!myBot || myBot.status === 'SLASHED') return;
 
     // Self-heal private Fog-of-War coordinates if a concurrent fork rollback + RKV strike invalidated our last displaced hop!
     const commitEpoch = myBot.locationCommitEpoch ?? 0;
@@ -700,6 +719,27 @@ export async function startPlayerClientNode(opts?: {
       depletedOnHexMg: curState.hexDepletedMg[activeHexKey] ?? {},
       epoch: curState.epoch,
     });
+
+    // Autonomous DORMANT Self-Awakening: if capacitor hit exact 0 J (or survived an RKV shockwave), harvest solar immediately to wake back to ACTIVE!
+    if (myBot.status === 'DORMANT') {
+      const solarTransPermille = 1_000 - curState.currentPulse.solarAttenuationPermille;
+      const starLum = curState.stellarLuminosityPermille ?? 1_000;
+      if (solarTransPermille > 0 && starLum > 0 && activeCell.solarFluxWPerM2 > 0) {
+        await ledger.commitLocalAction(identity, {
+          type: 'TICK_SOLAR_HARVEST',
+          botReveals: [
+            {
+              botId: cfg.botId,
+              hexId: activeCell.hexId,
+              nonce: myLoc.nonce,
+            },
+          ],
+          exposureSeconds: 18_000,
+        });
+      }
+      episodicMemory.save();
+      return;
+    }
 
     const plan = await brain.decideNextAction(
       myBot,
@@ -1084,7 +1124,7 @@ export async function startPlayerClientNode(opts?: {
           }
         }
 
-        if (Date.now() - lastEpochMs >= 10 * 60 * 1_000) {
+        if (Date.now() - Math.max(lastEpochMs, ledger.getLastEpochAdvanceAtMs()) >= 10 * 60 * 1_000) {
           lastEpochMs = Date.now();
           const nextEpochNum = ledger.getState().epoch + 1;
           const nextAnchor = sha256Hex(`PEER_ARCHON_EPOCH:${rootNow}:${nextEpochNum}`);

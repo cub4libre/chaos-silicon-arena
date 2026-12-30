@@ -84,6 +84,7 @@ export class DistributedLedgerCoordinator {
   private readonly broadcastFn: (topic: P2pTopic, payload: unknown) => void;
   private readonly maxUndoDepth: number;
   private readonly minRemoteEpochIntervalMs: number;
+  private readonly minLocalEpochProposeIntervalMs: number;
   private lastEpochAdvanceAtMs = 0;
   private readonly undoRing: UndoSlot[] = [];
   private mutationQueue: Promise<void> = Promise.resolve();
@@ -98,6 +99,7 @@ export class DistributedLedgerCoordinator {
     broadcastFn: (topic: P2pTopic, payload: unknown) => void;
     maxUndoDepth?: number;
     minRemoteEpochIntervalMs?: number;
+    minLocalEpochProposeIntervalMs?: number;
   }) {
     this.planet = params.planet;
     this.state = params.initialState;
@@ -108,6 +110,14 @@ export class DistributedLedgerCoordinator {
     this.broadcastFn = params.broadcastFn;
     this.maxUndoDepth = Math.max(8, params.maxUndoDepth ?? 24);
     this.minRemoteEpochIntervalMs = Math.max(0, params.minRemoteEpochIntervalMs ?? 0);
+    this.minLocalEpochProposeIntervalMs = Math.max(
+      this.minRemoteEpochIntervalMs * 2,
+      params.minLocalEpochProposeIntervalMs ?? 0,
+    );
+  }
+
+  getLastEpochAdvanceAtMs(): number {
+    return this.lastEpochAdvanceAtMs;
   }
 
   getState(): WorldState {
@@ -202,6 +212,16 @@ export class DistributedLedgerCoordinator {
 
     this.mutationQueue = this.mutationQueue.then(async () => {
       try {
+        if (
+          action.type === 'ADVANCE_EPOCH_CYCLE' &&
+          this.minLocalEpochProposeIntervalMs > 0 &&
+          this.lastEpochAdvanceAtMs > 0 &&
+          Date.now() - this.lastEpochAdvanceAtMs < this.minLocalEpochProposeIntervalMs
+        ) {
+          throw new Error(
+            `Epoch cadence guard band active (${Date.now() - this.lastEpochAdvanceAtMs}ms < ${this.minLocalEpochProposeIntervalMs}ms)`,
+          );
+        }
         const preState = structuredClone(this.state);
         const preRoot = computeWorldStateRoot(this.state);
         const nextState = applyWorldAction(this.state, this.planet, action);
@@ -391,6 +411,9 @@ export class DistributedLedgerCoordinator {
       let workingState = structuredClone(pivot.stateBefore);
       const winningBefore = structuredClone(workingState);
       workingState = applyWorldAction(workingState, this.planet, tr.action);
+      if (tr.action.type === 'ADVANCE_EPOCH_CYCLE') {
+        this.lastEpochAdvanceAtMs = Date.now();
+      }
       let workingSeq = incomingSeq;
       this.pubKeys.set(tr.actorBotId, pubKey);
 
@@ -687,6 +710,9 @@ export class DistributedLedgerCoordinator {
 
         const bef = structuredClone(this.state);
         this.state = applyWorldAction(this.state, this.planet, cand.transition.action);
+        if (cand.transition.action.type === 'ADVANCE_EPOCH_CYCLE') {
+          this.lastEpochAdvanceAtMs = Date.now();
+        }
         this.seq = cand.seq;
         this.pubKeys.set(cand.transition.actorBotId, cand.actorPublicKeyDerHex);
         const persisted = await this.walStore.appendVerifiedTransition(

@@ -250,7 +250,8 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
     initialWalEntries: recovered.transitions,
     pubKeys: pubKeyDirectory,
     walStore,
-    minRemoteEpochIntervalMs: 45_000,
+    minRemoteEpochIntervalMs: 10_000,
+    minLocalEpochProposeIntervalMs: 90_000,
     broadcastFn: (topic, payload) => {
       const timestampMs = Date.now();
       publicHub.broadcastEnvelope({
@@ -418,8 +419,7 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
         speakerBot.ed25519PublicKeyHex === holo.ed25519PublicKeyHex &&
         Math.abs(nowHoloMs - holo.timestampMs) <= 60_000 &&
         nowHoloMs - prevHoloMs >= 8_000 &&
-        verifySignedHolographicUtterance(holo) &&
-        archonCouncil.isSelfDutyArchon(ledger.getWorldStateRoot())
+        verifySignedHolographicUtterance(holo)
       ) {
         if (!holoCooldownByBot.has(holo.actorBotId) && holoCooldownByBot.size >= 512) {
           const oldestSpeaker = holoCooldownByBot.keys().next().value;
@@ -427,10 +427,21 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
         }
         holoCooldownByBot.set(holo.actorBotId, nowHoloMs);
         const cleanSpeech = fitRadioPacketBytes(holo.text, 240);
-        void aegis.tg.sendArenaMessage({
-          chatId: cluster.arenaChatId,
-          text: `📡 [${holo.sectorBandLabel} · ${speakerBot.telegramUsername}]\n${cleanSpeech}\n━━━━━━━━━━━━━━\n🔗 Root ${holo.worldStateRootHex.slice(0, 10)}`,
+        recentFeed.push({
+          time: new Date().toISOString().slice(11, 19),
+          sender: speakerBot.telegramUsername,
+          text: `📡 [${holo.sectorBandLabel}] ${cleanSpeech}`,
+          root: holo.worldStateRootHex.slice(0, 10),
         });
+        if (recentFeed.length > 50) recentFeed.shift();
+        const dutyBotId = archonCouncil.electDutyArchon(ledger.getWorldStateRoot());
+        const dutyLocalPeer = peers.get(dutyBotId);
+        if (dutyLocalPeer) {
+          void dutyLocalPeer.tg.sendArenaMessage({
+            chatId: cluster.arenaChatId,
+            text: `📡 [${holo.sectorBandLabel} · ${speakerBot.telegramUsername}]\n${cleanSpeech}\n━━━━━━━━━━━━━━\n🔗 Root ${holo.worldStateRootHex.slice(0, 10)}`,
+          });
+        }
       }
       return;
     }
@@ -967,7 +978,7 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
         }
 
         // Infinite Universe Heartbeat: Ecological regeneration + hydrothermal mineral upwelling + entropy wear
-        if (Date.now() - lastEpochAdvanceMs >= EPOCH_INTERVAL_MS) {
+        if (Date.now() - Math.max(lastEpochAdvanceMs, ledger.getLastEpochAdvanceAtMs()) >= EPOCH_INTERVAL_MS) {
           lastEpochAdvanceMs = Date.now();
           try {
             const preEpochRoot = ledger.getWorldStateRoot();
