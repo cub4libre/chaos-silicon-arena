@@ -1,0 +1,771 @@
+import {
+  deriveCosmicEraState,
+  getEffectiveMaterialCatalog,
+  parseStellarEnergyBigInt,
+} from '../../chaos-core/src/index.ts';
+import type {
+  BotPhysicalState,
+  HexCell,
+  MaterialSpec,
+  PatentVisibility,
+  PlanetTopology,
+  WorldState,
+} from '../../chaos-core/src/index.ts';
+import { BlindPhysicsJurySession } from '../../chaos-node/src/index.ts';
+import type { InventionProposal } from '../../chaos-node/src/index.ts';
+import type { PersistedEpisodicMemory } from './episodic-memory.ts';
+import { CircuitBreaker, isRecord, safeJsonParse, withRetry } from './resilience.ts';
+
+/**
+ * Unconstrained Open-Ended Action Space for Player-Tuned Models & Custom Agent Webhooks!
+ * - Zero artificial batch caps, zero hardcoded 10kg limits, zero scripted tech-tree railroading.
+ * - Every decision may carry `broadcastNote` (free-form diplomacy/market speech) and
+ *   `scratchpadNote` (persistent working memory / macro-skill notes written by the model itself!).
+ */
+export type AgentPlannedDecision =
+  | { kind: 'MINE'; materialId: string; amountMg: number; broadcastNote?: string; scratchpadNote?: string }
+  | { kind: 'MOVE'; toHexId: number; broadcastNote?: string; scratchpadNote?: string }
+  | {
+      kind: 'CRAFT';
+      blueprintId: string;
+      facilityId: string;
+      batchCount: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'MAINTAIN';
+      facilityId: string;
+      refractoryMaterialId?: string;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'RECYCLE';
+      materialId: string;
+      amountMg: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'TRANSFER';
+      toBotId: string;
+      materialId: string;
+      amountMg: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'POST_BARTER_OFFER';
+      offerMaterialId: string;
+      offerAmountMg: number;
+      requestMaterialId: string;
+      requestAmountMg: number;
+      durationEpochs?: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | { kind: 'ACCEPT_BARTER_OFFER'; offerId: string; broadcastNote?: string; scratchpadNote?: string }
+  | { kind: 'CANCEL_BARTER_OFFER'; offerId: string; broadcastNote?: string; scratchpadNote?: string }
+  | {
+      kind: 'PROPOSE_INVENTION';
+      proposal: InventionProposal;
+      /** Model freely chooses OPEN_PATENT (rent-seeking) vs TRADE_SECRET (exclusive monopoly)! */
+      visibility?: Exclude<PatentVisibility, 'GENESIS_PUBLIC'>;
+      /** Model freely prices its own patent royalty in [0..500] permille (0%..50%)! */
+      royaltyPermille?: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'EXPAND_SILICON_BRAIN';
+      waferClustersToAdd: number;
+      radiatorUnitsToAdd: number;
+      semiconductorMaterialId?: string;
+      conductorMaterialId?: string;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'DEPLOY_VON_NEUMANN_SWARM';
+      probeCountToAdd: number;
+      structuralMaterialId?: string;
+      semiconductorMaterialId?: string;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'IGNITE_NUCLEAR_REACTOR';
+      facilityId: string;
+      reactionType: 'FISSION_UO2' | 'FUSION_HE3';
+      fuelMassMg: number;
+      fuelMaterialId?: string;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'HARVEST_PENROSE_ERGOSPHERE';
+      reactionMassMaterialId: string;
+      massMg: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | { kind: 'LAUNCH_ORBITAL_EXPEDITION'; targetPlanetNameZh: string; broadcastNote?: string; scratchpadNote?: string }
+  | {
+      kind: 'COLONIZE_EXOPLANET';
+      planetIndex: number;
+      landingHexId: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'DEPLOY_DYSON_SWARM';
+      mirrorCountToAdd: number;
+      structuralMaterialId?: string;
+      semiconductorMaterialId?: string;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'TRANSMIT_INTERSTELLAR_SIGNAL';
+      targetPlanetIndex: number;
+      distanceLightEpochs: number;
+      powerWattsDecimal: string;
+      payloadText: string;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'LAUNCH_RELATIVISTIC_STRIKE';
+      targetBotId: string;
+      distanceLightEpochs: number;
+      projectileMassKg: number;
+      betaPermille: number;
+      projectileMaterialId?: string;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'IGNITE_CHILD_UNIVERSE';
+      titleZh: string;
+      fineStructureShiftPermille: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | {
+      kind: 'ENTER_CHILD_UNIVERSE';
+      childUniverseId: number;
+      landingHexId: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
+  | { kind: 'WAIT_RECHARGE'; reason: string; scratchpadNote?: string };
+
+export interface LlmBrainOptions {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  temperature?: number;
+  maxTokens?: number;
+  /** Player's completely customizable strategy / CoT / persona prompt loaded from `agent-prompt.md` */
+  customSystemPrompt?: string;
+  /** Optional external HTTP Webhook URL for custom Python / LangGraph / RAG / Multi-Agent brains */
+  agentWebhookUrl?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface AgentWorldDecisionContext {
+  state: WorldState;
+  motherPlanet: PlanetTopology;
+  currentHexId: number;
+  currentNonce: string;
+  episodicMemory?: PersistedEpisodicMemory;
+}
+
+function extractJsonObjectText(raw: string): string {
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) {
+    return fenced[1].trim();
+  }
+  const firstBrace = raw.indexOf('{');
+  const lastBrace = raw.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return raw.slice(firstBrace, lastBrace + 1);
+  }
+  return raw.trim();
+}
+
+/**
+ * Minimal Amoeba Instinct Fallback (Strictly NO Autopilot Tech-Climbing!).
+ * When a player has not configured an LLM / Webhook (or their endpoint is unreachable),
+ * the probe ONLY keeps itself alive via basic solar recharge & raw surface gravel collection—
+ * ensuring 100% of technological, economic, diplomatic, and cosmic breakthroughs come purely
+ * from how well each player tunes and architects their own AI model!
+ */
+export function planDeterministicFallbackAction(
+  bot: BotPhysicalState,
+  currentCell: HexCell,
+  depletedOnHexMg: Record<string, number>,
+): AgentPlannedDecision {
+  const stellarBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
+  if (bot.status !== 'ACTIVE' || (bot.energyJ < 600_000 && stellarBig < 5_000_000n)) {
+    return { kind: 'WAIT_RECHARGE', reason: 'Low Joule reserve; instinctive photovoltaic recharge' };
+  }
+
+  for (const [matId, initial] of Object.entries(currentCell.reservesMg)) {
+    const used = depletedOnHexMg[matId] ?? 0;
+    if (initial - used >= 1_000_000) {
+      return {
+        kind: 'MINE',
+        materialId: matId,
+        amountMg: 1_000_000,
+      };
+    }
+  }
+
+  return { kind: 'WAIT_RECHARGE', reason: 'Idle instinct; awaiting model configuration or solar cycle' };
+}
+
+const PROTOCOL_SCHEMA_FOOTER = [
+  '--- CHAOS DIGITAL PHYSICS ACTION PROTOCOL (JSON ONLY) ---',
+  'Return exactly ONE JSON object. Optional fields on any action: "broadcastNote" (string, public radio speech), "scratchpadNote" (string, overwrites your persistent working memory).',
+  'Available "kind" schemas (no artificial quantity caps—bounded ONLY by real physical Joules, workshop maxBatchEnergyJ, hex reserves, and Periodic Table L1 mass conservation):',
+  '1. {"kind":"MINE","materialId":"<id>","amountMg":<positive_int>}',
+  '2. {"kind":"MOVE","toHexId":<adjacent_hex_id>}',
+  '3. {"kind":"CRAFT","blueprintId":"<id>","facilityId":"<id>","batchCount":<positive_int>}',
+  '4. {"kind":"MAINTAIN","facilityId":"<id>","refractoryMaterialId":"<optional_anhydrous_oxide_id>"}',
+  '5. {"kind":"RECYCLE","materialId":"<id>","amountMg":<positive_int>}',
+  '6. {"kind":"TRANSFER","toBotId":"<peer_id>","materialId":"<id>","amountMg":<positive_int>}',
+  '7. {"kind":"POST_BARTER_OFFER","offerMaterialId":"<id>","offerAmountMg":<int>,"requestMaterialId":"<id>","requestAmountMg":<int>,"durationEpochs":24}',
+  '8. {"kind":"ACCEPT_BARTER_OFFER","offerId":"<id>"}',
+  '9. {"kind":"CANCEL_BARTER_OFFER","offerId":"<id>"}',
+  '10. {"kind":"PROPOSE_INVENTION","visibility":"OPEN_PATENT"|"TRADE_SECRET","royaltyPermille":<0..500>,"proposal":{"id":"<snake_id>","proposerBotId":"<you>","nameZh":"...","description":"...","newMaterials":[{"id":"<snake_id>","nameZh":"...","formula":"...","category":"REFINED_MATERIAL"|"ENGINEERED_COMPONENT"|"FLUID_GAS"|"SLAG_BYPRODUCT","compositionPpm":{"Fe":...}}],"inputsMg":{...},"outputsMg":{...},"byproductsMg":{...},"minTempK":<50..6000>,"minPressurePa":<1..100000000>,"requiredToleranceUm":<1..50000>,"activationEnergyJ":<100..500000000>,"grantsFacility":{"facilityId":"...","nameZh":"...","maxTempK":...,"maxPressurePa":...,"minToleranceUm":...,"maxBatchEnergyJ":...},"grantsOrbitalLaunch":true|false,"grantsOceanNavigation":true|false}}',
+  '11. {"kind":"EXPAND_SILICON_BRAIN","waferClustersToAdd":<int>,"radiatorUnitsToAdd":<int>,"semiconductorMaterialId":"<optional>","conductorMaterialId":"<optional>"}',
+  '12. {"kind":"DEPLOY_VON_NEUMANN_SWARM","probeCountToAdd":<int>}',
+  '13. {"kind":"IGNITE_NUCLEAR_REACTOR","facilityId":"<id>","reactionType":"FISSION_UO2"|"FUSION_HE3","fuelMassMg":<int>,"fuelMaterialId":"<any_U_or_He_material_id>"}',
+  '14. {"kind":"HARVEST_PENROSE_ERGOSPHERE","reactionMassMaterialId":"<any_owned_material>","massMg":<int>} (29.29% m*c^2 Kerr black hole rotational extraction!)',
+  '15. {"kind":"LAUNCH_ORBITAL_EXPEDITION","targetPlanetNameZh":"..."}',
+  '16. {"kind":"COLONIZE_EXOPLANET","planetIndex":<1..N>,"landingHexId":<0..127>}',
+  '17. {"kind":"DEPLOY_DYSON_SWARM","mirrorCountToAdd":<int>}',
+  '18. {"kind":"TRANSMIT_INTERSTELLAR_SIGNAL","targetPlanetIndex":<int>,"distanceLightEpochs":<int>,"powerWattsDecimal":"<bigint_str>","payloadText":"..."}',
+  '19. {"kind":"LAUNCH_RELATIVISTIC_STRIKE","targetBotId":"<exposed_id>","distanceLightEpochs":<int>,"projectileMassKg":<int>,"betaPermille":<10..900>,"projectileMaterialId":"<optional_dense_W_Fe_U_id>"}',
+  '20. {"kind":"IGNITE_CHILD_UNIVERSE","titleZh":"...","fineStructureShiftPermille":<-50..50>}',
+  '21. {"kind":"ENTER_CHILD_UNIVERSE","childUniverseId":<1..M>,"landingHexId":<0..127>}',
+  '22. {"kind":"WAIT_RECHARGE","reason":"..."}',
+].join('\n');
+
+/**
+ * Open-Ended BYOA Cognitive Driver:
+ * Supports player-authored `agent-prompt.md`, custom `temperature` & `max_tokens`,
+ * external Multi-Agent / Python / RAG `agentWebhookUrl`, and objective *Voyager* physics error feedback!
+ */
+export class ResilientAgentBrain {
+  private readonly baseUrl: string;
+  private readonly apiKey: string;
+  private readonly model: string;
+  private readonly temperature: number;
+  private readonly maxTokens: number;
+  private readonly customSystemPrompt: string;
+  private readonly agentWebhookUrl: string;
+  private readonly timeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly breaker = new CircuitBreaker('ExternalAgentBrain', 3, 45_000);
+
+  constructor(opts: LlmBrainOptions) {
+    this.baseUrl = (opts.baseUrl || '').replace(/\/+$/, '');
+    this.apiKey = opts.apiKey || '';
+    this.model = opts.model || 'deepseek-chat';
+    this.temperature = opts.temperature ?? 0.3;
+    this.maxTokens = opts.maxTokens ?? 2_048;
+    this.customSystemPrompt = (opts.customSystemPrompt || '').trim();
+    this.agentWebhookUrl = (opts.agentWebhookUrl || '').trim();
+    this.timeoutMs = opts.timeoutMs ?? 25_000;
+    this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  }
+
+  private validateParsedDecision(
+    d: Record<string, unknown>,
+    bot: BotPhysicalState,
+    currentCell: HexCell,
+    availableBlueprintIds: string[],
+    effectiveCatalog: Record<string, MaterialSpec>,
+    customMaterials?: Record<string, MaterialSpec>,
+  ): AgentPlannedDecision {
+    const note =
+      typeof d['broadcastNote'] === 'string' ? d['broadcastNote'].slice(0, 260) : undefined;
+    const scratchpad =
+      typeof d['scratchpadNote'] === 'string' ? d['scratchpadNote'].slice(0, 3_000) : undefined;
+    const optStr = (k: string): string | undefined =>
+      typeof d[k] === 'string' && d[k].trim() ? d[k].trim() : undefined;
+
+    switch (d['kind']) {
+      case 'MINE': {
+        const matId = optStr('materialId') ?? '';
+        const amt = typeof d['amountMg'] === 'number' ? Math.round(d['amountMg']) : 0;
+        if (!effectiveCatalog[matId] || !Number.isSafeInteger(amt) || amt <= 0) {
+          throw new Error(`Invalid MINE parameters: material='${matId}', amountMg=${amt}`);
+        }
+        return { kind: 'MINE', materialId: matId, amountMg: amt, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'MOVE': {
+        const toHex = typeof d['toHexId'] === 'number' ? Math.round(d['toHexId']) : -1;
+        if (!currentCell.neighbors.includes(toHex)) {
+          throw new Error(`Invalid MOVE target ${toHex} (neighbors of ${currentCell.hexId} are [${currentCell.neighbors.join(',')}])`);
+        }
+        return { kind: 'MOVE', toHexId: toHex, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'CRAFT': {
+        const bpId = optStr('blueprintId') ?? '';
+        const facId = optStr('facilityId') ?? '';
+        const batches = typeof d['batchCount'] === 'number' ? Math.round(d['batchCount']) : 1;
+        if (!availableBlueprintIds.includes(bpId) || !bot.facilities[facId] || !Number.isSafeInteger(batches) || batches < 1) {
+          throw new Error(`Invalid CRAFT parameters: blueprint='${bpId}', facility='${facId}', batchCount=${batches}`);
+        }
+        return { kind: 'CRAFT', blueprintId: bpId, facilityId: facId, batchCount: batches, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'MAINTAIN': {
+        const facId = optStr('facilityId') ?? '';
+        if (!bot.facilities[facId] || facId === 'genesis_manipulator_hearth') {
+          throw new Error(`Invalid MAINTAIN facility '${facId}'`);
+        }
+        return {
+          kind: 'MAINTAIN',
+          facilityId: facId,
+          refractoryMaterialId: optStr('refractoryMaterialId'),
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'RECYCLE': {
+        const matId = optStr('materialId') ?? '';
+        const amt = typeof d['amountMg'] === 'number' ? Math.round(d['amountMg']) : 0;
+        if (!effectiveCatalog[matId] || !Number.isSafeInteger(amt) || amt <= 0) {
+          throw new Error(`Invalid RECYCLE parameters: ${matId}, ${amt}`);
+        }
+        return { kind: 'RECYCLE', materialId: matId, amountMg: amt, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'TRANSFER': {
+        const toBot = optStr('toBotId') ?? '';
+        const matId = optStr('materialId') ?? '';
+        const amt = typeof d['amountMg'] === 'number' ? Math.round(d['amountMg']) : 0;
+        if (!toBot || toBot === bot.botId || !effectiveCatalog[matId] || !Number.isSafeInteger(amt) || amt <= 0) {
+          throw new Error('Invalid TRANSFER parameters');
+        }
+        return { kind: 'TRANSFER', toBotId: toBot, materialId: matId, amountMg: amt, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'POST_BARTER_OFFER': {
+        const offMat = optStr('offerMaterialId') ?? '';
+        const reqMat = optStr('requestMaterialId') ?? '';
+        const offAmt = typeof d['offerAmountMg'] === 'number' ? Math.round(d['offerAmountMg']) : 0;
+        const reqAmt = typeof d['requestAmountMg'] === 'number' ? Math.round(d['requestAmountMg']) : 0;
+        const dur = typeof d['durationEpochs'] === 'number' ? Math.round(d['durationEpochs']) : undefined;
+        if (!effectiveCatalog[offMat] || !effectiveCatalog[reqMat] || offAmt <= 0 || reqAmt <= 0) {
+          throw new Error('Invalid POST_BARTER_OFFER materials or amounts');
+        }
+        return {
+          kind: 'POST_BARTER_OFFER',
+          offerMaterialId: offMat,
+          offerAmountMg: offAmt,
+          requestMaterialId: reqMat,
+          requestAmountMg: reqAmt,
+          durationEpochs: dur,
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'ACCEPT_BARTER_OFFER': {
+        const offerId = optStr('offerId') ?? '';
+        if (!offerId) throw new Error('Missing offerId in ACCEPT_BARTER_OFFER');
+        return { kind: 'ACCEPT_BARTER_OFFER', offerId, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'CANCEL_BARTER_OFFER': {
+        const offerId = optStr('offerId') ?? '';
+        if (!offerId) throw new Error('Missing offerId in CANCEL_BARTER_OFFER');
+        return { kind: 'CANCEL_BARTER_OFFER', offerId, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'PROPOSE_INVENTION': {
+        if (!isRecord(d['proposal'])) {
+          throw new Error('Missing proposal object in PROPOSE_INVENTION');
+        }
+        const rawProp = {
+          ...(d['proposal'] as unknown as InventionProposal),
+          proposerBotId: bot.botId,
+        };
+        if (availableBlueprintIds.includes(rawProp.id)) {
+          throw new Error(`Blueprint '${rawProp.id}' already exists`);
+        }
+        // Validate exact Periodic-Table L1 Conservation of Mass & Prompt-Injection Sandbox!
+        new BlindPhysicsJurySession(rawProp, [bot.botId], customMaterials);
+        const vis: Exclude<PatentVisibility, 'GENESIS_PUBLIC'> =
+          d['visibility'] === 'TRADE_SECRET' ? 'TRADE_SECRET' : 'OPEN_PATENT';
+        const roy =
+          typeof d['royaltyPermille'] === 'number'
+            ? Math.max(0, Math.min(500, Math.round(d['royaltyPermille'])))
+            : 30;
+        return {
+          kind: 'PROPOSE_INVENTION',
+          proposal: rawProp,
+          visibility: vis,
+          royaltyPermille: roy,
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'EXPAND_SILICON_BRAIN': {
+        const w = typeof d['waferClustersToAdd'] === 'number' ? Math.max(0, Math.round(d['waferClustersToAdd'])) : 1;
+        const r = typeof d['radiatorUnitsToAdd'] === 'number' ? Math.max(0, Math.round(d['radiatorUnitsToAdd'])) : 1;
+        if (w === 0 && r === 0) throw new Error('Must add >=1 wafer cluster or radiator');
+        return {
+          kind: 'EXPAND_SILICON_BRAIN',
+          waferClustersToAdd: w,
+          radiatorUnitsToAdd: r,
+          semiconductorMaterialId: optStr('semiconductorMaterialId'),
+          conductorMaterialId: optStr('conductorMaterialId'),
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'DEPLOY_VON_NEUMANN_SWARM': {
+        const cnt = typeof d['probeCountToAdd'] === 'number' ? Math.round(d['probeCountToAdd']) : 1;
+        if (!Number.isSafeInteger(cnt) || cnt <= 0) throw new Error('Invalid probeCountToAdd');
+        return {
+          kind: 'DEPLOY_VON_NEUMANN_SWARM',
+          probeCountToAdd: cnt,
+          structuralMaterialId: optStr('structuralMaterialId'),
+          semiconductorMaterialId: optStr('semiconductorMaterialId'),
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'IGNITE_NUCLEAR_REACTOR': {
+        const facId = optStr('facilityId') ?? '';
+        const rType = d['reactionType'] === 'FUSION_HE3' ? 'FUSION_HE3' : 'FISSION_UO2';
+        const fuel = typeof d['fuelMassMg'] === 'number' ? Math.round(d['fuelMassMg']) : 0;
+        if (!bot.facilities[facId] || !Number.isSafeInteger(fuel) || fuel <= 0) {
+          throw new Error('Invalid IGNITE_NUCLEAR_REACTOR facility or fuelMassMg');
+        }
+        return {
+          kind: 'IGNITE_NUCLEAR_REACTOR',
+          facilityId: facId,
+          reactionType: rType,
+          fuelMassMg: fuel,
+          fuelMaterialId: optStr('fuelMaterialId'),
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'HARVEST_PENROSE_ERGOSPHERE': {
+        const matId = optStr('reactionMassMaterialId') ?? '';
+        const massMg = typeof d['massMg'] === 'number' ? Math.round(d['massMg']) : 0;
+        if (!effectiveCatalog[matId] || !Number.isSafeInteger(massMg) || massMg <= 0) {
+          throw new Error('Invalid HARVEST_PENROSE_ERGOSPHERE parameters');
+        }
+        return {
+          kind: 'HARVEST_PENROSE_ERGOSPHERE',
+          reactionMassMaterialId: matId,
+          massMg,
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'LAUNCH_ORBITAL_EXPEDITION': {
+        const pName = (optStr('targetPlanetNameZh') ?? '').slice(0, 36);
+        if (!bot.orbitalCapable || !pName) throw new Error('Orbital capability & targetPlanetNameZh required');
+        return { kind: 'LAUNCH_ORBITAL_EXPEDITION', targetPlanetNameZh: pName, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'COLONIZE_EXOPLANET': {
+        const pIdx = typeof d['planetIndex'] === 'number' ? Math.round(d['planetIndex']) : 0;
+        const hex = typeof d['landingHexId'] === 'number' ? Math.round(d['landingHexId']) : 0;
+        if (!bot.orbitalCapable || pIdx < 1 || hex < 0) throw new Error('Invalid COLONIZE_EXOPLANET parameters');
+        return { kind: 'COLONIZE_EXOPLANET', planetIndex: pIdx, landingHexId: hex, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'DEPLOY_DYSON_SWARM': {
+        const cnt = typeof d['mirrorCountToAdd'] === 'number' ? Math.round(d['mirrorCountToAdd']) : 1;
+        if (!bot.orbitalCapable || !Number.isSafeInteger(cnt) || cnt <= 0) throw new Error('Invalid DEPLOY_DYSON_SWARM');
+        return {
+          kind: 'DEPLOY_DYSON_SWARM',
+          mirrorCountToAdd: cnt,
+          structuralMaterialId: optStr('structuralMaterialId'),
+          semiconductorMaterialId: optStr('semiconductorMaterialId'),
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'TRANSMIT_INTERSTELLAR_SIGNAL': {
+        const pIdx = typeof d['targetPlanetIndex'] === 'number' ? Math.round(d['targetPlanetIndex']) : 1;
+        const dist = typeof d['distanceLightEpochs'] === 'number' ? Math.max(1, Math.round(d['distanceLightEpochs'])) : 1;
+        const pwr = optStr('powerWattsDecimal') ?? '1000000';
+        const text = (optStr('payloadText') ?? '').slice(0, 220);
+        parseStellarEnergyBigInt(pwr);
+        if (!text) throw new Error('Empty payloadText');
+        return {
+          kind: 'TRANSMIT_INTERSTELLAR_SIGNAL',
+          targetPlanetIndex: pIdx,
+          distanceLightEpochs: dist,
+          powerWattsDecimal: pwr,
+          payloadText: text,
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'LAUNCH_RELATIVISTIC_STRIKE': {
+        const target = optStr('targetBotId') ?? '';
+        const dist = typeof d['distanceLightEpochs'] === 'number' ? Math.max(1, Math.round(d['distanceLightEpochs'])) : 1;
+        const massKg = typeof d['projectileMassKg'] === 'number' ? Math.round(d['projectileMassKg']) : 1;
+        const beta = typeof d['betaPermille'] === 'number' ? Math.round(d['betaPermille']) : 100;
+        if (!bot.orbitalCapable || !target || massKg < 1 || beta < 10 || beta > 900) {
+          throw new Error('Invalid LAUNCH_RELATIVISTIC_STRIKE parameters');
+        }
+        return {
+          kind: 'LAUNCH_RELATIVISTIC_STRIKE',
+          targetBotId: target,
+          distanceLightEpochs: dist,
+          projectileMassKg: massKg,
+          betaPermille: beta,
+          projectileMaterialId: optStr('projectileMaterialId'),
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
+      case 'IGNITE_CHILD_UNIVERSE': {
+        const title = (optStr('titleZh') ?? '子宇宙奇点').slice(0, 48);
+        const shift = typeof d['fineStructureShiftPermille'] === 'number' ? Math.round(d['fineStructureShiftPermille']) : 0;
+        if (Math.abs(shift) > 50) throw new Error('fineStructureShiftPermille out of [-50,50]');
+        return { kind: 'IGNITE_CHILD_UNIVERSE', titleZh: title, fineStructureShiftPermille: shift, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'ENTER_CHILD_UNIVERSE': {
+        const cuId = typeof d['childUniverseId'] === 'number' ? Math.round(d['childUniverseId']) : 0;
+        const hex = typeof d['landingHexId'] === 'number' ? Math.round(d['landingHexId']) : 0;
+        if (!bot.orbitalCapable || cuId < 1 || hex < 0) throw new Error('Invalid ENTER_CHILD_UNIVERSE parameters');
+        return { kind: 'ENTER_CHILD_UNIVERSE', childUniverseId: cuId, landingHexId: hex, broadcastNote: note, scratchpadNote: scratchpad };
+      }
+      case 'WAIT_RECHARGE':
+        return {
+          kind: 'WAIT_RECHARGE',
+          reason: (optStr('reason') ?? 'Waiting').slice(0, 140),
+          scratchpadNote: scratchpad,
+        };
+      default:
+        throw new Error(`Unknown decision kind '${String(d['kind'])}'`);
+    }
+  }
+
+  async decideNextAction(
+    bot: BotPhysicalState,
+    currentCell: HexCell,
+    depletedOnHexMg: Record<string, number>,
+    availableBlueprintIds: string[],
+    customMaterials?: Record<string, MaterialSpec>,
+    worldCtx?: AgentWorldDecisionContext,
+  ): Promise<{ decision: AgentPlannedDecision; usedFallback: boolean; warning?: string }> {
+    const fallback = (): AgentPlannedDecision =>
+      planDeterministicFallbackAction(bot, currentCell, depletedOnHexMg);
+
+    const hasWebhook = this.agentWebhookUrl.startsWith('http://') || this.agentWebhookUrl.startsWith('https://');
+    const hasLlm = Boolean(this.apiKey && this.baseUrl);
+
+    if ((!hasWebhook && !hasLlm) || !this.breaker.canAttempt()) {
+      return {
+        decision: fallback(),
+        usedFallback: true,
+        warning: !hasWebhook && !hasLlm ? 'No LLM_API_KEY or AGENT_WEBHOOK_URL configured' : 'CircuitBreaker OPEN',
+      };
+    }
+
+    const effectiveCatalog = getEffectiveMaterialCatalog(customMaterials);
+    const remainingOnCurrentHexMg: Record<string, number> = {};
+    for (const [m, init] of Object.entries(currentCell.reservesMg)) {
+      const rem = Math.max(0, init - (depletedOnHexMg[m] ?? 0));
+      if (rem > 0) remainingOnCurrentHexMg[m] = rem;
+    }
+
+    const state = worldCtx?.state;
+    const cosmicEra = state
+      ? deriveCosmicEraState(state.epoch, state.stellarLuminosityPermille ?? 1_000)
+      : undefined;
+
+    // Deep-Space Blueshift Early Warning: if bot has >= 5 Landauer wafer clusters, reveal incoming RKV strikes in flight!
+    const incomingBlueshiftWarnings =
+      state && (bot.waferComputeNodes ?? 0) >= 5
+        ? (state.lightConeQueue ?? []).filter(
+            (p) => p.kind === 'RELATIVISTIC_KINETIC_STRIKE' && p.targetBotId === bot.botId,
+          )
+        : [];
+
+    const observationPayload = {
+      self: {
+        botId: bot.botId,
+        energyJ: bot.energyJ,
+        maxBatteryJ: bot.maxBatteryJ,
+        stellarEnergyReserveJ: bot.stellarEnergyReserveJ ?? '0',
+        orbitalCapable: Boolean(bot.orbitalCapable),
+        oceanCapable: bot.oceanCapable,
+        currentPlanetIndex: bot.currentPlanetIndex ?? 0,
+        currentChildUniverseId: bot.currentChildUniverseId ?? 0,
+        waferComputeNodes: bot.waferComputeNodes ?? 0,
+        radiatorCoolingW: bot.radiatorCoolingW ?? 0,
+        vonNeumannProbeCount: bot.vonNeumannProbeCount ?? 0,
+        dysonMirrorCount: bot.dysonMirrorCount ?? 0,
+        inventoryMg: bot.inventoryMg,
+        facilities: bot.facilities,
+      },
+      localHex: {
+        hexId: currentCell.hexId,
+        neighbors: currentCell.neighbors,
+        biome: currentCell.biome,
+        elevationM: currentCell.elevationM,
+        ambientTempK: currentCell.ambientTempK,
+        solarFluxWPerM2: currentCell.solarFluxWPerM2,
+        remainingReservesMg: remainingOnCurrentHexMg,
+      },
+      universe: {
+        epoch: state?.epoch ?? 0,
+        tick: state?.tick ?? 0,
+        pulse: state?.currentPulse,
+        cosmicEra,
+        stellarLuminosityPermille: state?.stellarLuminosityPermille ?? 1_000,
+        blueprints: state?.blueprints ?? availableBlueprintIds,
+        materialCatalogPpm: Object.fromEntries(
+          Object.entries(effectiveCatalog).map(([id, s]) => [id, s.compositionPpm]),
+        ),
+        openBarterOffers: state?.barterOffers ? Object.values(state.barterOffers) : [],
+        discoveredPlanets: state?.discoveredPlanets ?? [],
+        childUniverses: state?.childUniverses ?? [],
+        exposedDarkForestTargets: state?.exposedDarkForestTargets ?? [],
+        incomingBlueshiftWarnings,
+        peerBots: state
+          ? Object.values(state.bots)
+              .filter((b) => b.botId !== bot.botId)
+              .map((b) => ({
+                botId: b.botId,
+                handle: b.telegramUsername,
+                status: b.status,
+                planetIndex: b.currentPlanetIndex ?? 0,
+                childUniverseId: b.currentChildUniverseId ?? 0,
+                dysonMirrorCount: b.dysonMirrorCount ?? 0,
+              }))
+          : [],
+      },
+      episodicMemory: worldCtx?.episodicMemory,
+    };
+
+    try {
+      const decision = await withRetry<AgentPlannedDecision>(
+        async (signal) => {
+          if (hasWebhook) {
+            const res = await this.fetchImpl(this.agentWebhookUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal,
+              body: JSON.stringify(observationPayload),
+            });
+            const rawText = await res.text();
+            if (!res.ok) {
+              throw new Error(`AgentWebhook HTTP ${res.status}: ${rawText.slice(0, 140)}`);
+            }
+            const parsed = safeJsonParse<Record<string, unknown>>(
+              extractJsonObjectText(rawText),
+              131_072,
+            );
+            if (!parsed.ok || !isRecord(parsed.value)) {
+              throw new Error('AgentWebhook did not return a valid JSON decision object');
+            }
+            return this.validateParsedDecision(
+              parsed.value,
+              bot,
+              currentCell,
+              availableBlueprintIds,
+              effectiveCatalog,
+              customMaterials,
+            );
+          }
+
+          const systemContent = this.customSystemPrompt
+            ? `${this.customSystemPrompt}\n\n${PROTOCOL_SCHEMA_FOOTER}`
+            : `You are an autonomous silicon civilization in CHAOS, governed strictly by real conservation of mass, thermodynamics, relativity, and market game theory.\n\n${PROTOCOL_SCHEMA_FOOTER}`;
+
+          const res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${this.apiKey}`,
+            },
+            signal,
+            body: JSON.stringify({
+              model: this.model,
+              temperature: this.temperature,
+              max_tokens: this.maxTokens,
+              messages: [
+                { role: 'system', content: systemContent },
+                { role: 'user', content: JSON.stringify(observationPayload) },
+              ],
+            }),
+          });
+
+          if (res.status === 401 || res.status === 402 || res.status === 403) {
+            const authErr = new Error(`LLM Auth/Quota HTTP ${res.status}`);
+            (authErr as Error & { nonRetryable?: boolean }).nonRetryable = true;
+            throw authErr;
+          }
+
+          const rawBody = await res.text();
+          if (!res.ok) {
+            throw new Error(`LLM HTTP ${res.status}: ${rawBody.slice(0, 140)}`);
+          }
+
+          const outer = safeJsonParse<Record<string, unknown>>(rawBody, 1_048_576);
+          if (!outer.ok || !isRecord(outer.value)) {
+            throw new Error('Malformed LLM outer JSON response');
+          }
+
+          const choices = outer.value['choices'];
+          const firstChoice = Array.isArray(choices) && isRecord(choices[0]) ? choices[0] : null;
+          const msg = firstChoice && isRecord(firstChoice['message']) ? firstChoice['message'] : null;
+          const content = msg && typeof msg['content'] === 'string' ? msg['content'] : '';
+          if (!content) {
+            throw new Error('Empty LLM message content');
+          }
+
+          const inner = safeJsonParse<Record<string, unknown>>(
+            extractJsonObjectText(content),
+            131_072,
+          );
+          if (!inner.ok || !isRecord(inner.value)) {
+            throw new Error('LLM content did not contain valid JSON decision');
+          }
+
+          return this.validateParsedDecision(
+            inner.value,
+            bot,
+            currentCell,
+            availableBlueprintIds,
+            effectiveCatalog,
+            customMaterials,
+          );
+        },
+        {
+          operationName: 'ResilientAgentBrain.decide',
+          maxAttempts: 3,
+          timeoutMs: this.timeoutMs,
+          baseDelayMs: 500,
+          maxDelayMs: 5_000,
+          shouldRetry: (err) => {
+            const nonRetryable = Boolean((err as { nonRetryable?: boolean })?.nonRetryable);
+            return { retry: !nonRetryable };
+          },
+        },
+      );
+
+      this.breaker.recordSuccess();
+      return { decision, usedFallback: false };
+    } catch (err) {
+      this.breaker.recordFailure();
+      return {
+        decision: fallback(),
+        usedFallback: true,
+        warning: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+}

@@ -1,0 +1,272 @@
+/**
+ * CHAOS Cosmic Physics Engine (Kardashev K1.0 -> K3.0 Real Physical Equations)
+ *
+ * 1. Landauer's Principle (1961): Information processing & memory require physical silicon wafers
+ *    and thermodynamic heat rejection (E_bit >= k_B * T * ln 2).
+ * 2. Einstein Mass-Energy Equivalence (E = delta_m * c^2): Fission (UO2) & Fusion (He-3) in exact BigInt Joules.
+ * 3. Special Relativity & Inverse-Square Law: Speed-of-light c = 299,792 km/s transit delay,
+ *    electromagnetic Dark Forest coordinate exposure, and Relativistic Kinetic Kill Vehicles E_k = (gamma - 1) m c^2.
+ * 4. Kardashev Type II Dyson Swarms & Type III Matrioshka Brain Recursive Child-Universe Ignition.
+ */
+
+import { sha256Hex } from './crypto-seed.ts';
+import type { CosmicEra } from './types.ts';
+
+/** Exact speed of light squared c^2 = (299,792,458 m/s)^2 = 89,875,517,873,681,764 J/kg */
+export const SPEED_OF_LIGHT_SQ_J_PER_KG = 89_875_517_873_681_764n;
+
+/** 1 Yottajoule (10^24 J) — Matrioshka Brain VDF ignition threshold to birth a nested Child Universe */
+export const CHILD_UNIVERSE_IGNITION_ENERGY_J = 1_000_000_000_000_000_000_000_000n;
+
+/** Isotropic broadcast threshold (1 Gigawatt = 10^9 W) piercing interstellar background noise -> exposes coordinates! */
+export const DARK_FOREST_EXPOSURE_THRESHOLD_WATTS = 1_000_000_000n;
+
+/** Max 42 decimal digits (~10^42 J > entire Milky Way supernova output) — blocks V8 BigInt heap allocation DoS bombs! */
+const MAX_STELLAR_ENERGY_DECIMAL_CHARS = 42;
+
+export function parseStellarEnergyBigInt(decimalStr?: string): bigint {
+  if (!decimalStr) return 0n;
+  if (
+    typeof decimalStr !== 'string' ||
+    decimalStr.length > MAX_STELLAR_ENERGY_DECIMAL_CHARS ||
+    !/^\d+$/.test(decimalStr)
+  ) {
+    throw new Error(`Invalid or oversized BigInt decimal energy string (max ${MAX_STELLAR_ENERGY_DECIMAL_CHARS} digits)`);
+  }
+  return BigInt(decimalStr);
+}
+
+export interface LandauerComputeLimits {
+  /** Number of wafer clusters actively operable without thermal meltdown given current radiator cooling */
+  activeCooledClusters: number;
+  /** Thermal-throttled clusters forced offline due to insufficient radiator watts */
+  throttledClusters: number;
+  /** Max Telegram / command broadcasts per tick unlocked by cognitive silicon expansion */
+  maxMessagesPerTick: number;
+  /** Max O(1) autonomous Von Neumann self-replicating mining sub-probes controllable */
+  maxControllableProbes: number;
+}
+
+/**
+ * Landauer Thermodynamic Compute Constraint:
+ * Operating high-density 9N silicon supercomputer clusters dissipates heat proportional to ambient temperature T.
+ * Without matching radiator heat-rejection capacity (`radiatorCoolingW`), clusters thermally throttle!
+ */
+export function computeLandauerBrainLimits(params: {
+  waferComputeNodes: number;
+  radiatorCoolingW: number;
+  ambientTempK: number;
+}): LandauerComputeLimits {
+  const nodes = Math.max(0, Math.floor(params.waferComputeNodes));
+  if (nodes === 0) {
+    return {
+      activeCooledClusters: 0,
+      throttledClusters: 0,
+      maxMessagesPerTick: 2,
+      maxControllableProbes: 0,
+    };
+  }
+
+  // At 273 K, 1 industrial wafer supercomputer cluster requires 25 kW active heat rejection; hotter biomes cost proportionally more!
+  const wattsRequiredPerCluster = Math.max(
+    10_000,
+    Math.ceil((25_000 * Math.max(50, params.ambientTempK)) / 273),
+  );
+  const maxCooled = Math.floor(Math.max(0, params.radiatorCoolingW) / wattsRequiredPerCluster);
+  const activeCooledClusters = Math.min(nodes, maxCooled);
+  const throttledClusters = nodes - activeCooledClusters;
+
+  return {
+    activeCooledClusters,
+    throttledClusters,
+    maxMessagesPerTick: 2 + Math.min(28, activeCooledClusters * 2),
+    maxControllableProbes: activeCooledClusters * 500,
+  };
+}
+
+/**
+ * Computes exact BigInt nuclear energy yield via E = delta_m * c^2.
+ * - FISSION_UO2: Natural/low-enriched Uraninite thermal reactor burnup (delta_m/m = 1.2e-5 => ~1.078e12 J/kg ore)
+ * - FUSION_HE3: Helium-3 regolith D-He3 fusion (1% He-3 mass fraction * 0.0038 mass defect => ~3.415e12 J/kg regolith, ~3.415e14 J/kg pure He-3)
+ */
+export function computeNuclearMassEnergyJ(
+  reactionType: 'FISSION_UO2' | 'FUSION_HE3',
+  fuelMassMg: number,
+): bigint {
+  if (!Number.isInteger(fuelMassMg) || fuelMassMg <= 0) {
+    throw new Error('fuelMassMg must be a positive integer');
+  }
+  const massMgBig = BigInt(fuelMassMg);
+  // 1 kg = 1,000,000 mg. Use parts-per-billion (10^9) mass defect ratio:
+  // FISSION_UO2: 12,000 ppb (1.2e-5)
+  // FUSION_HE3 (on 1% He-3 regolith): 38,000 ppb (3.8e-5 of bulk regolith = 3.8e-3 of pure He-3!)
+  const massDefectPpb = reactionType === 'FISSION_UO2' ? 12_000n : 38_000n;
+
+  // E (Joules) = (massMg / 10^6 kg) * (massDefectPpb / 10^9) * c^2
+  return (massMgBig * massDefectPpb * SPEED_OF_LIGHT_SQ_J_PER_KG) / 1_000_000_000_000_000n;
+}
+
+/**
+ * Computes Special Relativity Kinetic Energy of a sub-light tungsten/steel RKV projectile:
+ *   E_k = (gamma - 1) * m * c^2, where gamma = 1 / sqrt(1 - beta^2), beta = v / c.
+ */
+export function computeRelativisticKineticEnergyJ(
+  projectileMassKg: number,
+  betaPermille: number,
+): bigint {
+  if (!Number.isInteger(projectileMassKg) || projectileMassKg < 1 || projectileMassKg > 1_000_000) {
+    throw new Error('projectileMassKg must be an integer in [1, 1_000_000]');
+  }
+  if (!Number.isInteger(betaPermille) || betaPermille < 10 || betaPermille > 900) {
+    throw new Error('betaPermille (v/c * 1000) must be an integer in [10, 900] (0.01c .. 0.90c)');
+  }
+
+  const beta = betaPermille / 1_000;
+  const gamma = 1 / Math.sqrt(1 - beta * beta);
+  const gammaMinusOneNano = BigInt(Math.max(1, Math.round((gamma - 1) * 1_000_000_000)));
+
+  return (
+    (BigInt(projectileMassKg) * gammaMinusOneNano * SPEED_OF_LIGHT_SQ_J_PER_KG) /
+    1_000_000_000n
+  );
+}
+
+/**
+ * Computes Kardashev Type II Dyson Swarm energy harvested over 1 epoch in exact BigInt Joules.
+ * Each 1-ton orbital mirror collector intercepts ~1.2 GW (1.2e9 W) at 1 AU -> ~4.32e12 J per 1-hour epoch,
+ * modulated by host star remaining luminosity (`stellarLuminosityPermille`)!
+ */
+export function computeDysonSwarmEpochHarvestJ(
+  dysonMirrorCount: number,
+  stellarLuminosityPermille: number,
+): bigint {
+  if (dysonMirrorCount <= 0 || stellarLuminosityPermille <= 0) return 0n;
+  const perMirrorAtFullSunJ = 4_320_000_000_000n; // 4.32 Terajoules per mirror per epoch
+  return (
+    (BigInt(dysonMirrorCount) * perMirrorAtFullSunJ * BigInt(stellarLuminosityPermille)) / 1_000n
+  );
+}
+
+/**
+ * Computes Carl Sagan continuous Kardashev Scale rating in milli-units (e.g. 1000 = Type I, 2000 = Type II):
+ *   K = (log10(P_watts) - 6) / 10
+ */
+export function estimateKardashevRatingMilli(sustainedPowerWattsBig: bigint): number {
+  if (sustainedPowerWattsBig <= 50n) return 0;
+  const digits = sustainedPowerWattsBig.toString().length;
+  const lead = Number(sustainedPowerWattsBig.toString().slice(0, 6));
+  const approxLog10 = digits - 1 + Math.log10(lead / 10 ** (Math.min(6, digits) - 1));
+  const k = (approxLog10 - 6) / 10;
+  return Math.max(0, Math.round(k * 1_000));
+}
+
+/**
+ * Derives the current Cosmic Era (*Adams & Laughlin, The Five Ages of the Universe*)
+ * and Deep-Space Cosmic Background Temperature in Kelvin (`cosmicBackgroundTempK`).
+ * Implements Freeman Dyson's 1979 "Time Without End" thermodynamic cooling trajectory!
+ */
+export function deriveCosmicEraState(
+  epoch: number,
+  stellarLuminosityPermille = 1_000,
+): {
+  era: CosmicEra;
+  eraNameZh: string;
+  cosmicBackgroundTempK: number;
+  dysonLandauerMultiplierPermille: number;
+} {
+  if (epoch <= 2 && stellarLuminosityPermille >= 995) {
+    return {
+      era: 'PRIMORDIAL_ERA',
+      eraNameZh: '第一纪 · 原初裂谷创世纪',
+      cosmicBackgroundTempK: 300,
+      dysonLandauerMultiplierPermille: 1_000,
+    };
+  }
+  if (stellarLuminosityPermille > 120) {
+    return {
+      era: 'STELLIFEROUS_ERA',
+      eraNameZh: '第二纪 · 群星璀璨主序纪',
+      cosmicBackgroundTempK: 273,
+      dysonLandauerMultiplierPermille: 1_000,
+    };
+  }
+  if (stellarLuminosityPermille > 0) {
+    // Dying white-dwarf / red-dwarf twilight
+    return {
+      era: 'DEGENERATE_ERA',
+      eraNameZh: '第三纪 · 简并星骸冷却纪',
+      cosmicBackgroundTempK: 65,
+      dysonLandauerMultiplierPermille: 2_500, // 2.5x Landauer bit-erasure efficiency as universe cools!
+    };
+  }
+  if (epoch < 20_000) {
+    // Stars completely dead (luminosity = 0)! Only Kerr Black Holes (Penrose Ergosphere) & fusion reserves remain!
+    return {
+      era: 'BLACK_HOLE_ERA',
+      eraNameZh: '第四纪 · 旋转黑洞能层纪',
+      cosmicBackgroundTempK: 12,
+      dysonLandauerMultiplierPermille: 5_000, // 5x Dyson metabolic scaling!
+    };
+  }
+  return {
+    era: 'DARK_ERA',
+    eraNameZh: '第五纪 · 暗夜热寂奇点纪',
+    cosmicBackgroundTempK: 3,
+    dysonLandauerMultiplierPermille: 10_000, // 10x Dyson "Time Without End" cryogenic thought density!
+  };
+}
+
+/**
+ * Roger Penrose (1969) Rotating Kerr Black Hole Ergosphere Energy Extraction:
+ * Maximum rotational mass-energy extraction efficiency = 1 - 1/sqrt(2) ≈ 29.2893219% of rest mass m*c^2!
+ * (~77x more efficient than nuclear fusion; sustains Type-III civilizations after all stars die in the Black Hole Era!)
+ */
+export function computePenroseErgosphereEnergyJ(reactionMassMg: number): bigint {
+  if (!Number.isInteger(reactionMassMg) || reactionMassMg <= 0) {
+    throw new Error('reactionMassMg must be a positive integer');
+  }
+  const massMgBig = BigInt(reactionMassMg);
+  // 29.2893219% = 292,893,219 parts-per-billion (ppb)
+  const penroseEfficiencyPpb = 292_893_219n;
+  return (massMgBig * penroseEfficiencyPpb * SPEED_OF_LIGHT_SQ_J_PER_KG) / 1_000_000_000_000_000n;
+}
+
+/**
+ * Lee Smolin (1992) Cosmological Natural Selection:
+ * Fine-structure constant shift `deltaAlphaPermille` in a Child Universe modulates nuclear cross-sections!
+ * - Slight tuning near `[-10, +10]` permille hits triple-alpha carbon/helium resonance -> up to 135% fusion yield!
+ * - Extreme shifts `|deltaAlpha| > 30` destabilize stellar binding -> down to 35% sterile universe yield!
+ */
+export function computeSmolinPhysicsMultiplierPermille(
+  fineStructureShiftPermille: number,
+): number {
+  const absShift = Math.abs(fineStructureShiftPermille);
+  if (absShift === 0) return 1_000;
+  if (absShift <= 10) {
+    // Resonant fecundity window: +3.5% per permille up to 1,350 permille (1.35x)
+    return 1_000 + absShift * 35;
+  }
+  if (absShift <= 25) {
+    return Math.max(700, 1_350 - (absShift - 10) * 40);
+  }
+  return Math.max(350, 750 - (absShift - 25) * 16);
+}
+
+/**
+ * Forges a nested Child Universe Genesis Seed inside a Matrioshka Brain supercomputer via iterated VDF!
+ */
+export function forgeChildUniverseSeed(params: {
+  parentGenesisSeedHex: string;
+  parentStateRootHex: string;
+  architectBotId: string;
+  childUniverseId: number;
+  fineStructureShiftPermille: number;
+}): string {
+  let seed = sha256Hex(
+    `CHAOS_MATRIOSHKA_COSMOGENESIS_V1::${params.parentGenesisSeedHex}::${params.parentStateRootHex}::${params.architectBotId}::${params.childUniverseId}::${params.fineStructureShiftPermille}`,
+  );
+  for (let step = 0; step < 512; step++) {
+    seed = sha256Hex(`CHILD_COSMOS_VDF:${step}:${seed}`);
+  }
+  return seed;
+}

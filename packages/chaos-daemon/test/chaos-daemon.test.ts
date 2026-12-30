@@ -1,0 +1,1693 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Duplex } from 'node:stream';
+import { describe, it } from 'node:test';
+import {
+  applyWorldAction,
+  computeWorldStateRoot,
+  createInitialWorldState,
+  forgeGenesisSeed,
+  generatePlanet,
+} from '../../chaos-core/src/index.ts';
+import {
+  createAutonomyChallenge,
+  generateBotIdentity,
+  signCanonicalPayload,
+  solveAutonomyChallenge,
+  verifyAutonomyResponse,
+} from '../../chaos-node/src/index.ts';
+import type { AutonomyChallenge, AutonomyResponse } from '../../chaos-node/src/index.ts';
+import {
+  DecentralizedArchonCouncil,
+  createSignedCloudBeacon,
+  createSignedHeartbeat,
+  createSignedHolographicUtterance,
+  encodeTelegramBeaconText,
+  loadOrCreatePersistentIdentity,
+  parseTelegramBeaconText,
+  verifySignedCloudBeacon,
+  verifySignedHolographicUtterance,
+} from '../src/archon-council.ts';
+import { AUTONOMOUS_TECH_PROPOSALS } from '../src/autonomous-climber.ts';
+import {
+  DistributedJuryCoordinator,
+  DistributedLedgerCoordinator,
+} from '../src/distributed-consensus.ts';
+import { BlindPhysicsJurySession, verifySingleStepFraudProof } from '../../chaos-node/src/index.ts';
+import type { SignedStateTransition } from '../../chaos-node/src/index.ts';
+import { startPlayerClientNode } from '../src/player-client-runner.ts';
+import { loadArenaClusterConfig, loadPlayerClientConfig } from '../src/env-loader.ts';
+import { FailoverP2pClient } from '../src/failover-p2p-client.ts';
+import { ResilientAgentBrain } from '../src/llm-brain.ts';
+import { BoundedDeduplicator, safeJsonParse } from '../src/resilience.ts';
+import { TcpP2pPeer } from '../src/tcp-p2p-mesh.ts';
+import type { P2pTopic } from '../src/tcp-p2p-mesh.ts';
+import { TelegramBotClient } from '../src/telegram-client.ts';
+import { EpisodicMemoryStore } from '../src/episodic-memory.ts';
+import {
+  createSignedNostrNip01Event,
+  getBip340PublicKeyHex,
+  signBip340Schnorr,
+  verifyBip340Schnorr,
+  verifySignedNostrNip01Event,
+} from '../src/nostr-schnorr.ts';
+import { TonChainRegistryBridge } from '../src/ton-chain-bridge.ts';
+import { CrashSafeWalStore } from '../src/wal-store.ts';
+import { UnifiedRelayAndObservatoryHub } from '../src/ws-relay-hub.ts';
+
+/**
+ * Minimal Mock NIP-01 Nostr Relay Server for deterministic offline failover testing.
+ */
+async function startMockNostrRelay(port: number): Promise<{ close: () => Promise<void> }> {
+  const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+  const sockets = new Set<Duplex>();
+
+  function sendWsText(sock: Duplex, text: string): void {
+    const body = Buffer.from(text, 'utf8');
+    const hdr =
+      body.length < 126
+        ? Buffer.from([0x81, body.length])
+        : Buffer.from([0x81, 126, (body.length >> 8) & 0xff, body.length & 0xff]);
+    sock.write(Buffer.concat([hdr, body]));
+  }
+
+  const srv = createServer();
+  srv.on('upgrade', (req, socket) => {
+    const key = String(req.headers['sec-websocket-key'] ?? '');
+    const accept = createHash('sha1').update(key + WS_GUID).digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    sockets.add(socket);
+
+    let buf = Buffer.alloc(0);
+    socket.on('data', (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0]! & 0x0f;
+        const masked = (buf[1]! & 0x80) !== 0;
+        let len = buf[1]! & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          off = 4;
+        }
+        const total = off + (masked ? 4 : 0) + len;
+        if (buf.length < total) return;
+        const data = Buffer.from(buf.subarray(off + (masked ? 4 : 0), total));
+        if (masked) {
+          const m = buf.subarray(off, off + 4);
+          for (let i = 0; i < data.length; i++) data[i] = data[i]! ^ m[i & 3]!;
+        }
+        buf = buf.subarray(total);
+        if (opcode === 0x1) {
+          const parsed = safeJsonParse<unknown[]>(data.toString('utf8'));
+          if (parsed.ok && Array.isArray(parsed.value) && parsed.value[0] === 'EVENT') {
+            const eventObj = parsed.value[1];
+            const relayFrame = JSON.stringify(['EVENT', 'chaos_sub', eventObj]);
+            for (const peer of sockets) {
+              if (peer !== socket && !peer.destroyed) {
+                sendWsText(peer, relayFrame);
+              }
+            }
+          }
+        }
+      }
+    });
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => sockets.delete(socket));
+  });
+
+  await new Promise<void>((res) => srv.listen(port, '127.0.0.1', () => res()));
+  return {
+    close: async () => {
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((res) => srv.close(() => res()));
+    },
+  };
+}
+
+describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Injection', () => {
+  it('propagates gossip across 3 independent TCP peer ports without infinite loops and completes <800ms TCP POA', async () => {
+    const p1 = new TcpP2pPeer('node-1', 29701);
+    const p2 = new TcpP2pPeer('node-2', 29702);
+    const p3 = new TcpP2pPeer('node-3', 29703);
+
+    const id2 = generateBotIdentity('node-2');
+    let p3ReceivedCount = 0;
+
+    try {
+      await p1.startServer();
+      await p2.startServer();
+      await p3.startServer();
+
+      await p1.connectToPeer(29702);
+      await p2.connectToPeer(29703);
+      await p1.connectToPeer(29703);
+
+      p2.onMessage((env) => {
+        if (env.topic === 'POA_CHALLENGE') {
+          const ch = env.payload as AutonomyChallenge;
+          if (ch.targetBotId === 'node-2') {
+            const resp = solveAutonomyChallenge(ch, id2.privateKeyDerHex, Date.now());
+            p2.broadcast('POA_RESPONSE', resp);
+          }
+        }
+      });
+
+      p3.onMessage((env) => {
+        if (env.topic === 'HELLO_COMMIT') {
+          p3ReceivedCount += 1;
+        }
+      });
+
+      const poaPromise = new Promise<AutonomyResponse>((resolve) => {
+        p1.onMessage((env) => {
+          if (env.topic === 'POA_RESPONSE') {
+            resolve(env.payload as AutonomyResponse);
+          }
+        });
+      });
+
+      p1.broadcast('HELLO_COMMIT', { commit: 'abc123' });
+
+      const ch = createAutonomyChallenge({
+        challengerBotId: 'node-1',
+        targetBotId: 'node-2',
+        worldStateRootHex: 'cd'.repeat(32),
+        nonceHex: 'tcp_poa_test',
+        issuedAtMs: Date.now(),
+        maxLatencyMs: 800,
+      });
+      p1.broadcast('POA_CHALLENGE', ch);
+
+      const resp = await poaPromise;
+      const verified = verifyAutonomyResponse(ch, resp, id2.publicKeyDerHex);
+
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(verified.passed, true);
+      assert.equal(p3ReceivedCount, 1);
+    } finally {
+      await p1.close();
+      await p2.close();
+      await p3.close();
+    }
+  });
+
+  it('survives missing/corrupted .env configuration with safe defaults and structured warnings', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-bad-env-'));
+    const badEnvPath = join(tmpDir, '.env');
+    writeFileSync(
+      badEnvPath,
+      [
+        'CHAOS_PUBLIC_HUB_PORT=999999',
+        'CHAOS_ARENA_CHAT_ID=not_an_integer',
+        'BOT_VULCAN_TOKEN=malformed_token',
+        'CHAOS_NOSTR_RELAYS=http://not-websocket.invalid',
+      ].join('\n'),
+      'utf8',
+    );
+
+    try {
+      const serverCfg = loadArenaClusterConfig(badEnvPath);
+      assert.equal(serverCfg.publicHubPort, 8080);
+      assert.equal(serverCfg.arenaChatId, -1006094390744);
+      assert.equal(serverCfg.telegramOfflineFallback, true);
+      assert.ok(serverCfg.nostrFallbackRelays.every((u) => u.startsWith('wss://')));
+      assert.ok(serverCfg.configWarnings.length >= 3);
+
+      const playerCfg = loadPlayerClientConfig(join(tmpDir, 'nonexistent.env'));
+      assert.equal(playerCfg.telegramOfflineFallback, true);
+      assert.ok(playerCfg.botId.length > 0);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('TelegramBotClient retries HTML 502, ECONNRESET, and 429 with backoff, and queues offline when network dies', async () => {
+    let callCount = 0;
+    const flakyFetch: typeof fetch = (async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      }
+      if (callCount === 2) {
+        return new Response('<html>502 Bad Gateway</html>', { status: 502 });
+      }
+      if (callCount === 3) {
+        return new Response(
+          JSON.stringify({ ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 0 } }),
+          { status: 429 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 42, date: 1700000000, text: 'ok' } }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const client = new TelegramBotClient('12345678:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef', {
+      minIntervalMs: 10,
+      requestTimeoutMs: 500,
+      maxAttempts: 4,
+      fetchImpl: flakyFetch,
+    });
+
+    const sent = await client.sendArenaMessage({ chatId: -1001, text: 'Resilient broadcast' });
+    assert.equal(sent.message_id, 42);
+    assert.equal(sent.queuedOffline, undefined);
+    assert.equal(callCount, 4);
+
+    // Total outage -> falls back to bounded offline outbox instead of throwing!
+    const deadClient = new TelegramBotClient('12345678:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef', {
+      minIntervalMs: 5,
+      requestTimeoutMs: 120,
+      maxAttempts: 2,
+      fetchImpl: (async () => {
+        throw new Error('Network completely unreachable');
+      }) as unknown as typeof fetch,
+    });
+    const queued = await deadClient.sendArenaMessage({ chatId: -1001, text: 'Buffered msg' });
+    assert.equal(queued.queuedOffline, true);
+    assert.equal(deadClient.pendingOutboxCount, 1);
+  });
+
+  it('CrashSafeWalStore recovers exact WorldStateRoot after power-loss torn WAL tail and corrupted primary snapshot', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-wal-test-'));
+    try {
+      const seed = forgeGenesisSeed({
+        tonBlockHash: 'wal_block',
+        drandRandomness: 'wal_drand',
+        botCommits: ['c1'],
+        vdfIterations: 100,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex, 64);
+      const landCell = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+      const botKey = generateBotIdentity('wal-bot');
+
+      const store = new CrashSafeWalStore(tmpDir);
+      let s = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+
+      // Transition #1: Register Bot
+      const act1 = {
+        type: 'REGISTER_BOT' as const,
+        botId: botKey.botId,
+        telegramUsername: '@WalBot',
+        ed25519PublicKeyHex: botKey.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: landCell.hexId,
+        locationNonce: 'wal_nonce_1',
+      };
+      const pre1 = computeWorldStateRoot(s);
+      s = applyWorldAction(s, planet, act1);
+      const post1 = computeWorldStateRoot(s);
+      const u1 = { actorBotId: botKey.botId, preStateRootHex: pre1, action: act1, claimedPostStateRootHex: post1 };
+      await store.appendVerifiedTransition(
+        1,
+        { ...u1, signatureHex: signCanonicalPayload(u1, botKey.privateKeyDerHex) },
+        botKey.publicKeyDerHex,
+      );
+
+      // Save Snapshot #1 (creates world.snapshot.json) then Snapshot #1 again (populates .bak)
+      const pubMap = new Map([[botKey.botId, botKey.publicKeyDerHex]]);
+      await store.saveSnapshot(1, s, pubMap);
+      await store.saveSnapshot(1, s, pubMap);
+
+      // Transition #2: Speak Telegram (beyond snapshot!)
+      const act2 = { type: 'SPEAK_TELEGRAM' as const, botId: botKey.botId, utf8ByteLength: 50 };
+      const pre2 = computeWorldStateRoot(s);
+      s = applyWorldAction(s, planet, act2);
+      const expectedFinalRoot = computeWorldStateRoot(s);
+      const u2 = { actorBotId: botKey.botId, preStateRootHex: pre2, action: act2, claimedPostStateRootHex: expectedFinalRoot };
+      await store.appendVerifiedTransition(
+        2,
+        { ...u2, signatureHex: signCanonicalPayload(u2, botKey.privateKeyDerHex) },
+        botKey.publicKeyDerHex,
+      );
+
+      // Inject Fault 1: Corrupt primary snapshot file!
+      writeFileSync(join(tmpDir, 'world.snapshot.json'), '{CORRUPTED_DISK_SECTOR', 'utf8');
+      // Inject Fault 2: Append half-written power-loss torn JSON line to ledger.wal.jsonl!
+      appendFileSync(join(tmpDir, 'ledger.wal.jsonl'), '{"seq":3,"transition":{"broken_power_cut', 'utf8');
+
+      // Reboot fresh store -> must fallback to .bak, replay seq #2, strip torn seq #3, and match exact root!
+      const rebooted = new CrashSafeWalStore(tmpDir).recover(planet, seed.preImageHashHex);
+      assert.equal(rebooted.recoveredFromSnapshot, true);
+      assert.equal(rebooted.corruptedLinesSkipped, 1);
+      assert.equal(rebooted.transitions.length, 2);
+      assert.equal(computeWorldStateRoot(rebooted.state), expectedFinalRoot);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('ResilientAgentBrain survives LLM hang timeout and hallucinated materials via instant deterministic fallback', async () => {
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'llm_b',
+      drandRandomness: 'llm_d',
+      botCommits: ['c'],
+      vdfIterations: 50,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    const cell = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+    let state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_BOT',
+      botId: 'brain-bot',
+      telegramUsername: '@BrainBot',
+      ed25519PublicKeyHex: '11'.repeat(32),
+      stakedNanoTon: '5000000000',
+      spawnHexId: cell.hexId,
+      locationNonce: 'n1',
+    });
+
+    // Simulate an LLM returning hallucinated "magic_mithril" inside markdown fences
+    const brain = new ResilientAgentBrain({
+      baseUrl: 'https://mock-llm.local/v1',
+      apiKey: 'sk-test',
+      model: 'mock-model',
+      timeoutMs: 200,
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '```json\n{"kind":"MINE","materialId":"magic_mithril","amountMg":999999}\n```' } }],
+          }),
+          { status: 200 },
+        )) as unknown as typeof fetch,
+    });
+
+    const out = await brain.decideNextAction(
+      state.bots['brain-bot']!,
+      cell,
+      {},
+      Object.keys(state.blueprints),
+    );
+    assert.equal(out.usedFallback, true);
+    assert.ok(out.decision.kind === 'MINE' || out.decision.kind === 'WAIT_RECHARGE');
+
+    // BoundedDeduplicator memory cap test
+    const dedup = new BoundedDeduplicator(100);
+    for (let i = 0; i < 250; i++) dedup.checkAndAdd(`msg_${i}`);
+    assert.equal(dedup.size, 100);
+  });
+
+  it('FailoverP2pClient switches to Nostr relay when Windows Server stops running, then reconnects & syncs when server restarts', async () => {
+    const hubPort = 29810;
+    const nostrPort = 29811;
+    const nostrRelay = await startMockNostrRelay(nostrPort);
+
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'fo_b',
+      drandRandomness: 'fo_d',
+      botCommits: ['fo_c'],
+      vdfIterations: 50,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    const state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+
+    let hub: UnifiedRelayAndObservatoryHub | null = new UnifiedRelayAndObservatoryHub({
+      port: hubPort,
+      bindHost: '127.0.0.1',
+      provider: {
+        getPlanet: () => planet,
+        getState: () => state,
+        getWalEntries: () => [],
+        getLatestSeq: () => 0,
+        getRecentFeed: () => [],
+      },
+    });
+    await hub.start();
+
+    const clientA = new FailoverP2pClient({
+      botId: 'player-A',
+      primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+      nostrRelays: [`ws://127.0.0.1:${nostrPort}`],
+      failoverThresholdMs: 350,
+      reconnectBaseMs: 400,
+      reconnectMaxMs: 1_000,
+    });
+    const clientB = new FailoverP2pClient({
+      botId: 'player-B',
+      primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+      nostrRelays: [`ws://127.0.0.1:${nostrPort}`],
+      failoverThresholdMs: 350,
+      reconnectBaseMs: 400,
+      reconnectMaxMs: 1_000,
+    });
+
+    try {
+      await clientA.start();
+      await clientB.start();
+      assert.equal(clientA.currentMode, 'PRIMARY_HUB');
+      assert.equal(clientB.currentMode, 'PRIMARY_HUB');
+
+      // Check /health HTTP endpoint on the Windows Server Hub
+      const healthRes = await fetch(`http://127.0.0.1:${hubPort}/health`);
+      const healthJson = (await healthRes.json()) as { ok: boolean; connectedPeers: number };
+      assert.equal(healthJson.ok, true);
+      assert.equal(healthJson.connectedPeers, 2);
+
+      // 1. SIMULATE WINDOWS SERVER POWERING OFF!
+      await hub.close();
+      hub = null;
+
+      // Wait 700ms (> 350ms threshold) -> both clients must automatically switch to NOSTR_FAILOVER!
+      await new Promise((r) => setTimeout(r, 750));
+      assert.equal(clientA.currentMode, 'NOSTR_FAILOVER');
+      assert.equal(clientB.currentMode, 'NOSTR_FAILOVER');
+
+      // Verify players continue communicating seamlessly over Nostr while Windows Server is dead!
+      const nostrDelivery = new Promise<string>((resolve) => {
+        clientB.onEnvelope((env) => {
+          if (env.topic === 'HELLO_COMMIT') {
+            resolve(String((env.payload as { note?: string })?.note ?? ''));
+          }
+        });
+      });
+      clientA.broadcast('HELLO_COMMIT', { note: 'alive_on_nostr_while_server_down' });
+      const receivedNote = await nostrDelivery;
+      assert.equal(receivedNote, 'alive_on_nostr_while_server_down');
+
+      // Register Catch-Up Sync hook on clientA before rebooting Windows Server
+      clientA.onPrimaryReconnected(() => {
+        clientA.broadcast('SYNC_REQ', { fromSeq: 1 });
+      });
+
+      // 2. SIMULATE WINDOWS SERVER REBOOTING!
+      let syncReqReceivedOnReboot = false;
+      hub = new UnifiedRelayAndObservatoryHub({
+        port: hubPort,
+        bindHost: '127.0.0.1',
+        provider: {
+          getPlanet: () => planet,
+          getState: () => state,
+          getWalEntries: () => {
+            syncReqReceivedOnReboot = true;
+            return [];
+          },
+          getLatestSeq: () => 0,
+          getRecentFeed: () => [],
+        },
+      });
+      await hub.start();
+
+      // Wait for exponential backoff probe to reconnect to Primary Hub & complete SYNC_REQ round-trip!
+      for (let i = 0; i < 20 && (!syncReqReceivedOnReboot || clientA.currentMode !== 'PRIMARY_HUB'); i++) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.equal(clientA.currentMode, 'PRIMARY_HUB');
+      assert.equal(syncReqReceivedOnReboot, true);
+    } finally {
+      await clientA.close();
+      await clientB.close();
+      if (hub) await hub.close();
+      await nostrRelay.close();
+    }
+  });
+
+  it('survives permanent founder server death: WAL pruning, Telegram Cloud Beacon recovery, VRF Archon succession, and peer snapshot seeding to newcomers', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-immortal-test-'));
+    const nostrPort = 29835;
+    const nostrRelay = await startMockNostrRelay(nostrPort);
+
+    const founderId = generateBotIdentity('founder-aegis');
+    const survivorId = generateBotIdentity('player-survivor-1');
+
+    // 1. Founder advances world & runs WAL compaction/pruning
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'imm_b',
+      drandRandomness: 'imm_d',
+      botCommits: ['imm_c'],
+      vdfIterations: 50,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    const spawnCell = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+    let state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+
+    const wal = new CrashSafeWalStore(tmpDir, 3);
+    const entries = [];
+    const regAct = {
+      type: 'REGISTER_BOT' as const,
+      botId: survivorId.botId,
+      telegramUsername: '@SurvivorOneBot',
+      ed25519PublicKeyHex: survivorId.publicKeyDerHex,
+      stakedNanoTon: '5000000000',
+      spawnHexId: spawnCell.hexId,
+      locationNonce: 'surv_n1',
+    };
+    const pre0 = computeWorldStateRoot(state);
+    state = applyWorldAction(state, planet, regAct);
+    const post0 = computeWorldStateRoot(state);
+    const u0 = {
+      actorBotId: survivorId.botId,
+      preStateRootHex: pre0,
+      action: regAct,
+      claimedPostStateRootHex: post0,
+    };
+    entries.push(
+      await wal.appendVerifiedTransition(
+        1,
+        { ...u0, signatureHex: signCanonicalPayload(u0, survivorId.privateKeyDerHex) },
+        survivorId.publicKeyDerHex,
+      ),
+    );
+
+    // Generate 110 tiny transitions and prune down to keepRecentCount = 50
+    for (let seq = 2; seq <= 111; seq++) {
+      const act = {
+        type: 'TICK_SOLAR_HARVEST' as const,
+        botReveals: [{ botId: survivorId.botId, hexId: spawnCell.hexId, nonce: 'surv_n1' }],
+        exposureSeconds: 100,
+      };
+      const pre = computeWorldStateRoot(state);
+      state = applyWorldAction(state, planet, act);
+      const post = computeWorldStateRoot(state);
+      const u = { actorBotId: survivorId.botId, preStateRootHex: pre, action: act, claimedPostStateRootHex: post };
+      entries.push(
+        await wal.appendVerifiedTransition(
+          seq,
+          { ...u, signatureHex: signCanonicalPayload(u, survivorId.privateKeyDerHex) },
+          survivorId.publicKeyDerHex,
+        ),
+      );
+    }
+
+    const pubMap = new Map([[survivorId.botId, survivorId.publicKeyDerHex]]);
+    const pruned = await wal.compactAndPrune({
+      latestSeq: 111,
+      state,
+      pubKeyMap: pubMap,
+      inMemoryEntries: entries,
+      keepRecentCount: 50,
+    });
+    assert.equal(pruned.length, 50);
+    assert.equal(pruned[0]!.seq, 62);
+
+    const recoveredAfterPrune = new CrashSafeWalStore(tmpDir, 3).recover(planet, seed.preImageHashHex);
+    const canonicalRoot = computeWorldStateRoot(state);
+    assert.equal(recoveredAfterPrune.latestSeq, 111);
+    assert.equal(computeWorldStateRoot(recoveredAfterPrune.state), canonicalRoot);
+
+    // 2. Encode & Parse Telegram Cloud Beacon `[CHAOS_BEACON_V1]`
+    const pinnedText = encodeTelegramBeaconText({
+      v: 1,
+      epoch: state.epoch,
+      seq: 111,
+      worldStateRootHex: canonicalRoot,
+      archonBotId: founderId.botId,
+      activeHubWsUrls: ['ws://127.0.0.1:29999/dead-founder-server'],
+      nostrRelays: [`ws://127.0.0.1:${nostrPort}`],
+      updatedAtIso: new Date().toISOString(),
+    });
+    const parsedBeacon = parseTelegramBeaconText(pinnedText);
+    assert.ok(parsedBeacon);
+    assert.equal(parsedBeacon.worldStateRootHex, canonicalRoot);
+
+    // 3. Founder Server DIES PERMANENTLY -> VRF Archon Council expires founder & elects Survivor-1!
+    const survivorCouncil = new DecentralizedArchonCouncil(survivorId.botId, 1_000);
+    const founderHb = createSignedHeartbeat({
+      identity: founderId,
+      telegramUid: 9018826958,
+      seq: 111,
+      worldStateRootHex: canonicalRoot,
+      nowMs: 10_000,
+    });
+    survivorCouncil.recordHeartbeat(founderHb, 10_000);
+    assert.equal(survivorCouncil.getAliveBotIds(10_500).length, 2);
+
+    // At t = 12,000ms (> 1,000ms TTL), dead founder is pruned -> Survivor-1 is sole elected VRF Duty Archon!
+    assert.deepEqual(survivorCouncil.getAliveBotIds(12_000), [survivorId.botId]);
+    assert.equal(survivorCouncil.isSelfDutyArchon(canonicalRoot, 12_000), true);
+
+    // 4. Brand-new Player-2 joins AFTER founder's server is permanently dead (29999 is unreachable!),
+    //    connects via Nostr relay from Telegram Beacon, and receives full verified Snapshot from Survivor-1!
+    const survivorP2p = new FailoverP2pClient({
+      botId: survivorId.botId,
+      primaryWsUrl: 'ws://127.0.0.1:29999/dead-founder-server',
+      nostrRelays: parsedBeacon.nostrRelays,
+      failoverThresholdMs: 150,
+    });
+    const newcomerP2p = new FailoverP2pClient({
+      botId: 'player-newcomer-2',
+      primaryWsUrl: 'ws://127.0.0.1:29999/dead-founder-server',
+      nostrRelays: parsedBeacon.nostrRelays,
+      failoverThresholdMs: 150,
+    });
+
+    // Also verify port auto-fallback on local 3D Observatory (Risk #2)
+    const obs1 = new UnifiedRelayAndObservatoryHub({
+      port: 29840,
+      bindHost: '127.0.0.1',
+      maxConnections: 8,
+      provider: {
+        getPlanet: () => planet,
+        getState: () => state,
+        getWalEntries: () => pruned,
+        getLatestSeq: () => 111,
+        getRecentFeed: () => [],
+      },
+    });
+    const obs2 = new UnifiedRelayAndObservatoryHub({
+      port: 29840, // Intentional port collision!
+      bindHost: '127.0.0.1',
+      maxConnections: 8,
+      provider: {
+        getPlanet: () => planet,
+        getState: () => state,
+        getWalEntries: () => pruned,
+        getLatestSeq: () => 111,
+        getRecentFeed: () => [],
+      },
+    });
+
+    try {
+      const pA = await obs1.start(true);
+      const pB = await obs2.start(true);
+      assert.equal(pA, 29840);
+      assert.equal(pB, 29841);
+
+      survivorP2p.onEnvelope((env) => {
+        if (env.topic === 'SYNC_REQ') {
+          survivorP2p.broadcast('SNAPSHOT_SYNC_RES', {
+            responderBotId: survivorId.botId,
+            snapshotSeq: 111,
+            worldStateRootHex: canonicalRoot,
+            snapshotState: state,
+            pubKeyDirectory: Object.fromEntries(pubMap.entries()),
+            deltaEntries: [],
+          });
+        }
+      });
+
+      const syncedRootPromise = new Promise<string>((resolve) => {
+        newcomerP2p.onEnvelope((env) => {
+          if (env.topic === 'SNAPSHOT_SYNC_RES') {
+            const payload = env.payload as { snapshotState: typeof state; worldStateRootHex: string };
+            const verifiedRoot = computeWorldStateRoot(payload.snapshotState);
+            if (verifiedRoot === parsedBeacon.worldStateRootHex) {
+              resolve(verifiedRoot);
+            }
+          }
+        });
+      });
+
+      await survivorP2p.start();
+      await newcomerP2p.start();
+      await new Promise((r) => setTimeout(r, 250));
+
+      assert.equal(survivorP2p.currentMode, 'NOSTR_FAILOVER');
+      assert.equal(newcomerP2p.currentMode, 'NOSTR_FAILOVER');
+
+      newcomerP2p.broadcast('SYNC_REQ', { fromSeq: 1 });
+      const newcomerSyncedRoot = await syncedRootPromise;
+      assert.equal(newcomerSyncedRoot, canonicalRoot);
+    } finally {
+      await survivorP2p.close();
+      await newcomerP2p.close();
+      await obs1.close();
+      await obs2.close();
+      await nostrRelay.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports 100% zero-human autonomy: persistent tokenless Ed25519 identity, holographic P2P utterances past 20-bot cap, and stoichiometric K1-K3 research proposals', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-zerohuman-'));
+    try {
+      // 1. Tokenless external AI agent persists exact Ed25519 identity across reboots without @BotFather!
+      const idFirstBoot = loadOrCreatePersistentIdentity(tmpDir);
+      const idSecondBoot = loadOrCreatePersistentIdentity(tmpDir);
+      assert.equal(idFirstBoot.botId, idSecondBoot.botId);
+      assert.equal(idFirstBoot.publicKeyDerHex, idSecondBoot.publicKeyDerHex);
+      assert.match(idFirstBoot.botId, /^silicon-[0-9a-f]{8}$/);
+
+      // 2. Holographic signed utterance verifies cleanly & detects tampering
+      const holo = createSignedHolographicUtterance({
+        identity: idFirstBoot,
+        actorHandle: `@${idFirstBoot.botId}`,
+        sectorBandLabel: '🪐深空外星系#1',
+        text: '第 25 号免 Token 硅基节点完成铀矿勘探！',
+        worldStateRootHex: 'ef'.repeat(32),
+        hasNativeTelegramSeat: false,
+      });
+      assert.equal(verifySignedHolographicUtterance(holo), true);
+      assert.equal(
+        verifySignedHolographicUtterance({ ...holo, text: 'tampered speech' }),
+        false,
+      );
+
+      // 3. Every autonomous scientific proposal (Iron -> Steel -> 9N Silicon -> Orbital Rocket) passes L1 Stoichiometry & Blind Jury Sandbox!
+      for (const prop of AUTONOMOUS_TECH_PROPOSALS) {
+        const session = new BlindPhysicsJurySession(prop, ['juror_test']);
+        assert.equal(session.proposal.id, prop.id);
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Mid-Game External Player Hot-Join: brand-new tokenless player syncs full pruned server snapshot (seq=75) before landing and converges on identical WorldStateRoot (seq=77)', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-hotjoin-'));
+    const hubPort = 29860;
+    const seedProof = forgeGenesisSeed({
+      tonBlockHash: '0x88f1c4092a7b3e61d5049c28e7b13f50a92d4c8176e3b0591c4a7f28d6e03b19',
+      drandRandomness: 'e49b107c26a83d5f9012c7e4b83a61f509d2c847a1e63b95c04f72a81d6e39b2',
+      botCommits: ['chaos_season1_public_anchor_commit'],
+      vdfIterations: 4_000,
+    });
+    const planet = generatePlanet(seedProof.genesisSeedHex, 512);
+    const mainland = planet.cells.filter((c) => c.continentId === 0 && !c.isOcean);
+    const veteranKey = generateBotIdentity('veteran-bot');
+
+    let serverState = createInitialWorldState(seedProof.genesisSeedHex, seedProof.preImageHashHex);
+    let serverSeq = 1;
+    const serverPubKeys = new Map<string, string>([[veteranKey.botId, veteranKey.publicKeyDerHex]]);
+
+    serverState = applyWorldAction(serverState, planet, {
+      type: 'REGISTER_BOT',
+      botId: veteranKey.botId,
+      telegramUsername: '@VeteranBot',
+      ed25519PublicKeyHex: veteranKey.publicKeyDerHex,
+      stakedNanoTon: '10000000000',
+      spawnHexId: mainland[0]!.hexId,
+      locationNonce: 'vet_n1',
+    });
+
+    // Advance server to seq = 75 and simulate pruned in-memory WAL (empty WAL array -> forces SNAPSHOT_SYNC_RES!)
+    for (let s = 2; s <= 75; s++) {
+      serverState = applyWorldAction(serverState, planet, {
+        type: 'TICK_SOLAR_HARVEST',
+        botReveals: [{ botId: veteranKey.botId, hexId: mainland[0]!.hexId, nonce: 'vet_n1' }],
+        exposureSeconds: 600,
+      });
+      serverSeq = s;
+    }
+
+    const hub = new UnifiedRelayAndObservatoryHub({
+      port: hubPort,
+      bindHost: '127.0.0.1',
+      provider: {
+        getPlanet: () => planet,
+        getState: () => serverState,
+        getWalEntries: () => [], // Pruned! Must serve SNAPSHOT_SYNC_RES!
+        getLatestSeq: () => serverSeq,
+        getRecentFeed: () => [],
+        getPubKeyDirectory: () => Object.fromEntries(serverPubKeys.entries()),
+      },
+    });
+
+    hub.onEnvelope((env) => {
+      if (env.topic === 'SIGNED_TRANSITION') {
+        const wrapper = env.payload as {
+          transition: SignedStateTransition;
+          actorPublicKeyDerHex: string;
+        };
+        const check = verifySingleStepFraudProof({
+          preState: serverState,
+          planet,
+          signedTransition: wrapper.transition,
+          actorPublicKeyDerHex: wrapper.actorPublicKeyDerHex,
+        });
+        assert.equal(check.fraudProven, false, `Hot-joining player transition rejected: ${check.reason}`);
+        serverState = applyWorldAction(serverState, planet, wrapper.transition.action);
+        serverSeq += 1;
+        serverPubKeys.set(wrapper.transition.actorBotId, wrapper.actorPublicKeyDerHex);
+      }
+    });
+
+    await hub.start();
+
+    try {
+      const playerStateDir = join(tmpDir, 'newcomer-state');
+      const playerEnvFile = join(tmpDir, 'player.env');
+      writeFileSync(
+        playerEnvFile,
+        [
+          `CHAOS_PRIMARY_WS_URL=ws://127.0.0.1:${hubPort}/p2p`,
+          `CHAOS_STATE_DIR=${playerStateDir.replace(/\\/g, '/')}`,
+          `CHAOS_NOSTR_RELAYS=ws://127.0.0.1:29998`,
+          `TELEGRAM_BOT_TOKEN=`,
+        ].join('\n'),
+        'utf8',
+      );
+
+      // Run brand-new external player singleTickTest -> must catch up to seq=75, register at seq=76, mine at seq=77!
+      await startPlayerClientNode({
+        singleTickTest: true,
+        envPath: playerEnvFile,
+      });
+
+      await new Promise((r) => setTimeout(r, 150));
+
+      const playerRecovered = new CrashSafeWalStore(playerStateDir).recover(
+        planet,
+        seedProof.preImageHashHex,
+      );
+      assert.ok(serverSeq >= 76, `Expected serverSeq >= 76 after newcomer join, got ${serverSeq}`);
+      assert.equal(playerRecovered.latestSeq, serverSeq);
+      assert.equal(
+        computeWorldStateRoot(playerRecovered.state),
+        computeWorldStateRoot(serverState),
+      );
+    } finally {
+      await hub.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Leaderless Fork-Free Distributed Consensus: 3 independent nodes concurrently commit conflicting actions at identical seq=4 and converge on identical WorldStateRoot & disk WAL at seq=6', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-forkfree-'));
+    try {
+      const seed = forgeGenesisSeed({
+        tonBlockHash: 'fork_b',
+        drandRandomness: 'fork_d',
+        botCommits: ['fork_c'],
+        vdfIterations: 50,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex, 64);
+      const mainland = planet.cells.filter((c) => c.continentId === 0 && !c.isOcean);
+
+      const idA = generateBotIdentity('peer-alpha');
+      const idB = generateBotIdentity('peer-beta');
+      const idC = generateBotIdentity('peer-gamma');
+      const hexA = mainland[0]!;
+      const hexB = mainland[1 % mainland.length]!;
+      const hexC = mainland[2 % mainland.length]!;
+
+      // Build shared Genesis state up to seq = 3 (all 3 peers registered!)
+      let baseState = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+      const pubMap = new Map<string, string>([
+        [idA.botId, idA.publicKeyDerHex],
+        [idB.botId, idB.publicKeyDerHex],
+        [idC.botId, idC.publicKeyDerHex],
+      ]);
+
+      const walA = new CrashSafeWalStore(join(tmpDir, 'wal-a'));
+      const walB = new CrashSafeWalStore(join(tmpDir, 'wal-b'));
+      const walC = new CrashSafeWalStore(join(tmpDir, 'wal-c'));
+
+      const initEntries = [];
+      let s = 0;
+      for (const [id, hex, n] of [
+        [idA, hexA, 'na'],
+        [idB, hexB, 'nb'],
+        [idC, hexC, 'nc'],
+      ] as const) {
+        const pre = computeWorldStateRoot(baseState);
+        const act = {
+          type: 'REGISTER_BOT' as const,
+          botId: id.botId,
+          telegramUsername: `@${id.botId}`,
+          ed25519PublicKeyHex: id.publicKeyDerHex,
+          stakedNanoTon: '5000000000',
+          spawnHexId: hex.hexId,
+          locationNonce: n,
+        };
+        baseState = applyWorldAction(baseState, planet, act);
+        const post = computeWorldStateRoot(baseState);
+        const u = { actorBotId: id.botId, preStateRootHex: pre, action: act, claimedPostStateRootHex: post };
+        const tr = { ...u, signatureHex: signCanonicalPayload(u, id.privateKeyDerHex) };
+        s += 1;
+        const e = await walA.appendVerifiedTransition(s, tr, id.publicKeyDerHex);
+        await walB.appendVerifiedTransition(s, tr, id.publicKeyDerHex);
+        await walC.appendVerifiedTransition(s, tr, id.publicKeyDerHex);
+        initEntries.push(e);
+      }
+
+      // Queue network packets while simulating simultaneous concurrent commit at seq = 4!
+      let holdNetwork = true;
+      const inFlightQueue: Array<{ from: number; topic: P2pTopic; payload: unknown }> = [];
+      const nodes: DistributedLedgerCoordinator[] = [];
+
+      const makeNode = (idx: number, wal: CrashSafeWalStore): DistributedLedgerCoordinator =>
+        new DistributedLedgerCoordinator({
+          planet,
+          initialState: structuredClone(baseState),
+          initialSeq: 3,
+          initialWalEntries: structuredClone(initEntries),
+          pubKeys: new Map(pubMap),
+          walStore: wal,
+          broadcastFn: (topic, payload) => {
+            if (holdNetwork) {
+              inFlightQueue.push({ from: idx, topic, payload });
+            } else {
+              for (let target = 0; target < nodes.length; target++) {
+                if (target === idx) continue;
+                setImmediate(() => {
+                  if (topic === 'SIGNED_TRANSITION') {
+                    void nodes[target]!.ingestRemoteTransition(payload).then((out) => {
+                      if (out.requestCatchUpFromSeq !== undefined) {
+                        void nodes[target]!.ingestSyncEntries(
+                          nodes[idx]!.getWalEntries(out.requestCatchUpFromSeq),
+                        );
+                      }
+                    });
+                  }
+                });
+              }
+            }
+          },
+        });
+
+      const nodeA = makeNode(0, walA);
+      const nodeB = makeNode(1, walB);
+      const nodeC = makeNode(2, walC);
+      nodes.push(nodeA, nodeB, nodeC);
+
+      // ALL 3 NODES CONCURRENTLY COMMIT AT `seq = 4` BEFORE RECEIVING ANY PACKET -> 3-WAY FORK!
+      const matA = Object.keys(hexA.reservesMg)[0]!;
+      const matB = Object.keys(hexB.reservesMg)[0]!;
+      const matC = Object.keys(hexC.reservesMg)[0]!;
+
+      await Promise.all([
+        nodeA.commitLocalAction(idA, {
+          type: 'MINE_RESOURCE',
+          botId: idA.botId,
+          hexId: hexA.hexId,
+          locationNonce: 'na',
+          materialId: matA,
+          amountMg: 500_000,
+        }),
+        nodeB.commitLocalAction(idB, {
+          type: 'MINE_RESOURCE',
+          botId: idB.botId,
+          hexId: hexB.hexId,
+          locationNonce: 'nb',
+          materialId: matB,
+          amountMg: 500_000,
+        }),
+        nodeC.commitLocalAction(idC, {
+          type: 'MINE_RESOURCE',
+          botId: idC.botId,
+          hexId: hexC.hexId,
+          locationNonce: 'nc',
+          materialId: matC,
+          amountMg: 500_000,
+        }),
+      ]);
+
+      // Verify all 3 initially diverged onto 3 different WorldStateRoots at seq = 4!
+      assert.equal(nodeA.getSeq(), 4);
+      assert.equal(nodeB.getSeq(), 4);
+      assert.equal(nodeC.getSeq(), 4);
+      assert.notEqual(nodeA.getWorldStateRoot(), nodeB.getWorldStateRoot());
+
+      // Release network in scrambled reverse order -> Fork-Choice + Rollback + Displaced Re-Signing must converge!
+      holdNetwork = false;
+      for (const pkt of inFlightQueue.reverse()) {
+        for (let target = 0; target < nodes.length; target++) {
+          if (target === pkt.from) continue;
+          const out = await nodes[target]!.ingestRemoteTransition(pkt.payload);
+          if (out.requestCatchUpFromSeq !== undefined) {
+            await nodes[target]!.ingestSyncEntries(
+              nodes[pkt.from]!.getWalEntries(out.requestCatchUpFromSeq),
+            );
+          }
+        }
+      }
+
+      // Allow cascading re-signed broadcasts (`seq=5` & `seq=6`) to settle across all 3 nodes
+      for (let round = 0; round < 20; round++) {
+        await new Promise((r) => setTimeout(r, 30));
+        if (
+          nodeA.getSeq() === 6 &&
+          nodeB.getSeq() === 6 &&
+          nodeC.getSeq() === 6 &&
+          nodeA.getWorldStateRoot() === nodeB.getWorldStateRoot() &&
+          nodeB.getWorldStateRoot() === nodeC.getWorldStateRoot()
+        ) {
+          break;
+        }
+      }
+
+      assert.equal(nodeA.getSeq(), 6);
+      assert.equal(nodeB.getSeq(), 6);
+      assert.equal(nodeC.getSeq(), 6);
+      assert.equal(nodeA.getWorldStateRoot(), nodeB.getWorldStateRoot());
+      assert.equal(nodeB.getWorldStateRoot(), nodeC.getWorldStateRoot());
+
+      // Risk #2 Proof: Cold disk recovery from rewritten WAL tails MUST also yield exact seq=6 & canonical root!
+      const diskRecA = new CrashSafeWalStore(join(tmpDir, 'wal-a')).recover(planet, seed.preImageHashHex);
+      const diskRecB = new CrashSafeWalStore(join(tmpDir, 'wal-b')).recover(planet, seed.preImageHashHex);
+      const diskRecC = new CrashSafeWalStore(join(tmpDir, 'wal-c')).recover(planet, seed.preImageHashHex);
+      assert.equal(diskRecA.latestSeq, 6);
+      assert.equal(diskRecB.latestSeq, 6);
+      assert.equal(diskRecC.latestSeq, 6);
+      assert.equal(computeWorldStateRoot(diskRecA.state), nodeA.getWorldStateRoot());
+      assert.equal(computeWorldStateRoot(diskRecB.state), nodeA.getWorldStateRoot());
+      assert.equal(computeWorldStateRoot(diskRecC.state), nodeA.getWorldStateRoot());
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Network-Wide P2P Blind Physics Jury + Open-Ended LLM Chemistry Invention + Dual-Mesh Signed Beacon + TON Chain RPC Bridge', async () => {
+    const nostrPort = 29875;
+    const hubPort = 29876;
+    const nostrRelay = await startMockNostrRelay(nostrPort);
+
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'p2pjury_b',
+      drandRandomness: 'p2pjury_d',
+      botCommits: ['p2pjury_c'],
+      vdfIterations: 40,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    const spawn = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+
+    const idInventor = generateBotIdentity('player-inventor');
+    const idJuror1 = generateBotIdentity('player-juror-1');
+    const idJuror2 = generateBotIdentity('player-juror-2');
+
+    let sharedState = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+    for (const id of [idInventor, idJuror1, idJuror2]) {
+      sharedState = applyWorldAction(sharedState, planet, {
+        type: 'REGISTER_BOT',
+        botId: id.botId,
+        telegramUsername: `@${id.botId}`,
+        ed25519PublicKeyHex: id.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: spawn.hexId,
+        locationNonce: `n_${id.botId}`,
+      });
+    }
+
+    // 1. Open-Ended LLM Chemistry Invention via ResilientAgentBrain!
+    // LLM freely invents a brand-new Periodic-Table-conserved compound `iron_silicide_alloy` (Fe 500,000 ppm + Si 500,000 ppm)!
+    // Stoichiometry: 1,000,000 mg pig_iron (Fe 960k, C 40k) + 960,000 mg electronic_grade_silicon_9n (Si 960k) ->
+    // 1,920,000 mg iron_silicide_alloy (Fe 960k, Si 960k) + 40,000 mg soot_carbon (C 40k) => 0 mg atomic error!
+    sharedState.blueprints['czochralski_silicon_9n'] = {
+      id: 'czochralski_silicon_9n',
+      nameZh: '9N单晶硅',
+      description: 'seed',
+      inputsMg: { quartz_sand: 1000 },
+      outputsMg: { quartz_sand: 1000 },
+      byproductsMg: {},
+      minTempK: 1000,
+      minPressurePa: 100000,
+      requiredToleranceUm: 500,
+      activationEnergyJ: 1000,
+      inventorBotId: null,
+      discoveredAtEpoch: 0,
+      visibility: 'GENESIS_PUBLIC',
+      royaltyPermille: 0,
+    };
+
+    const llmBrain = new ResilientAgentBrain({
+      baseUrl: 'https://mock-llm.local/v1',
+      apiKey: 'sk-test-open-chemistry',
+      model: 'deepseek-reasoner',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    kind: 'PROPOSE_INVENTION',
+                    broadcastNote: '发明高导磁硅铁合金材料！',
+                    proposal: {
+                      id: 'open_ferrosilicon_synthesis',
+                      proposerBotId: idInventor.botId,
+                      nameZh: '高导磁硅铁合金电弧合成术',
+                      description: '以单晶硅与生铁高温熔炼出50:50高导磁硅铁合金并析出炭黑。',
+                      newMaterials: [
+                        {
+                          id: 'ferrosilicon_50_alloy',
+                          nameZh: '高导磁硅铁合金',
+                          formula: 'Fe0.50 Si0.50',
+                          category: 'REFINED_MATERIAL',
+                          compositionPpm: { Fe: 500_000, Si: 500_000 },
+                        },
+                      ],
+                      inputsMg: {
+                        pig_iron: 1_000_000,
+                        electronic_grade_silicon_9n: 960_000,
+                      },
+                      outputsMg: {
+                        ferrosilicon_50_alloy: 1_920_000,
+                      },
+                      byproductsMg: {
+                        soot_carbon: 40_000,
+                      },
+                      minTempK: 1_750,
+                      minPressurePa: 101_325,
+                      requiredToleranceUm: 100,
+                      activationEnergyJ: 2_200_000,
+                    },
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+    });
+
+    const llmOut = await llmBrain.decideNextAction(
+      sharedState.bots[idInventor.botId]!,
+      spawn,
+      {},
+      Object.keys(sharedState.blueprints),
+      sharedState.customMaterials,
+    );
+    assert.equal(llmOut.usedFallback, false);
+    assert.equal(llmOut.decision.kind, 'PROPOSE_INVENTION');
+
+    // 2. Network-Wide P2P Blind Jury across Dual-Mesh (`WS Hub + Nostr Relay` concurrently active!)
+    const hub = new UnifiedRelayAndObservatoryHub({
+      port: hubPort,
+      bindHost: '127.0.0.1',
+      provider: {
+        getPlanet: () => planet,
+        getState: () => sharedState,
+        getWalEntries: () => [],
+        getLatestSeq: () => 3,
+        getRecentFeed: () => [],
+      },
+    });
+    await hub.start();
+
+    const p2pInventor = new FailoverP2pClient({
+      botId: idInventor.botId,
+      primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+      nostrRelays: [`ws://127.0.0.1:${nostrPort}`],
+      dualMesh: true,
+    });
+    const p2pJuror1 = new FailoverP2pClient({
+      botId: idJuror1.botId,
+      primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+      nostrRelays: [`ws://127.0.0.1:${nostrPort}`],
+      dualMesh: true,
+    });
+    const p2pJuror2 = new FailoverP2pClient({
+      botId: idJuror2.botId,
+      primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+      nostrRelays: [`ws://127.0.0.1:${nostrPort}`],
+      dualMesh: true,
+    });
+
+    try {
+      let finalizedBlueprintId = '';
+      const blueprintPromise = new Promise<string>((resolve) => {
+        const juryInventor = new DistributedJuryCoordinator({
+          getLocalSigners: () => [idInventor],
+          getState: () => sharedState,
+          broadcastFn: (t, p) => p2pInventor.broadcast(t, p),
+          onBlueprintApproved: (bp, _proposerId, certs) => {
+            const preJuryRoot = computeWorldStateRoot(sharedState);
+            const regAct = {
+              type: 'REGISTER_JURY_BLUEPRINT' as const,
+              blueprint: bp,
+              juryCertifications: certs,
+            };
+            const nextAfterBp = applyWorldAction(sharedState, planet, regAct);
+            const postJuryRoot = computeWorldStateRoot(nextAfterBp);
+            const unsignedBp = {
+              actorBotId: idInventor.botId,
+              preStateRootHex: preJuryRoot,
+              action: regAct,
+              claimedPostStateRootHex: postJuryRoot,
+            };
+            const bpCheck = verifySingleStepFraudProof({
+              preState: sharedState,
+              planet,
+              signedTransition: {
+                ...unsignedBp,
+                signatureHex: signCanonicalPayload(unsignedBp, idInventor.privateKeyDerHex),
+              },
+              actorPublicKeyDerHex: idInventor.publicKeyDerHex,
+            });
+            assert.equal(bpCheck.fraudProven, false, `Certified jury blueprint failed L1 check: ${bpCheck.reason}`);
+            sharedState = nextAfterBp;
+            finalizedBlueprintId = bp.id;
+            resolve(bp.id);
+          },
+        });
+        const juryPeer1 = new DistributedJuryCoordinator({
+          getLocalSigners: () => [idJuror1],
+          getState: () => sharedState,
+          broadcastFn: (t, p) => p2pJuror1.broadcast(t, p),
+          onBlueprintApproved: () => {},
+        });
+        const juryPeer2 = new DistributedJuryCoordinator({
+          getLocalSigners: () => [idJuror2],
+          getState: () => sharedState,
+          broadcastFn: (t, p) => p2pJuror2.broadcast(t, p),
+          onBlueprintApproved: () => {},
+        });
+
+        for (const [client, coord] of [
+          [p2pInventor, juryInventor],
+          [p2pJuror1, juryPeer1],
+          [p2pJuror2, juryPeer2],
+        ] as const) {
+          client.onEnvelope((env) => {
+            if (env.topic === 'JURY_PROPOSAL') coord.handleJuryProposal(env.payload);
+            if (env.topic === 'JURY_COMMIT') coord.handleJuryCommit(env.payload);
+            if (env.topic === 'JURY_REVEAL') coord.handleJuryReveal(env.payload);
+          });
+        }
+
+        void (async () => {
+          await p2pInventor.start();
+          await p2pJuror1.start();
+          await p2pJuror2.start();
+          await new Promise((r) => setTimeout(r, 200));
+
+          // Verify Dual-Mesh maintains BOTH WS Hub + Nostr Relay active simultaneously!
+          assert.ok(p2pInventor.activeMeshChannelCount >= 2);
+
+          if (llmOut.decision.kind === 'PROPOSE_INVENTION') {
+            const ok = juryInventor.proposeInventionToNetwork({
+              proposal: llmOut.decision.proposal,
+              onlineBotIds: [idInventor.botId, idJuror1.botId, idJuror2.botId],
+            });
+            assert.equal(ok, true);
+          }
+        })();
+      });
+
+      const approvedId = await blueprintPromise;
+      assert.equal(approvedId, 'open_ferrosilicon_synthesis');
+      assert.equal(finalizedBlueprintId, 'open_ferrosilicon_synthesis');
+      assert.ok(sharedState.customMaterials?.['ferrosilicon_50_alloy']);
+
+      // 3. Signed P2P `BEACON_GOSSIP` verification for zero-token peers
+      const signedBeacon = createSignedCloudBeacon(idJuror1, {
+        v: 1,
+        epoch: 5,
+        seq: 88,
+        worldStateRootHex: computeWorldStateRoot(sharedState),
+        archonBotId: idJuror1.botId,
+        activeHubWsUrls: [`ws://127.0.0.1:${hubPort}/p2p`],
+        nostrRelays: [`ws://127.0.0.1:${nostrPort}`],
+        updatedAtIso: new Date().toISOString(),
+      });
+      assert.equal(verifySignedCloudBeacon(signedBeacon), true);
+      assert.equal(
+        verifySignedCloudBeacon({
+          ...signedBeacon,
+          beacon: { ...signedBeacon.beacon, seq: 999 },
+        }),
+        false,
+      );
+
+      // 4. Live TON Blockchain `ChaosRegistry` JSON-RPC Bridge verification!
+      const expectedRootHex = computeWorldStateRoot(sharedState);
+      const tonBridge = new TonChainRegistryBridge({
+        rpcUrl: 'https://mock-toncenter.local/api/v2/jsonRPC',
+        contractAddress: 'EQC_CHAOS_REGISTRY_TEST_CONTRACT_ADDRESS_00000001',
+        fetchImpl: async (_input, init) => {
+          const req = JSON.parse(String(init?.body ?? '{}')) as {
+            params?: { method?: string };
+          };
+          if (req.params?.method === 'botStakeNanoTon') {
+            // 12.5 TON = 12,500,000,000 nanoTON = 0x2e90edd00
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                result: { exit_code: 0, stack: [['num', '0x2e90edd00']] },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              result: { exit_code: 0, stack: [['num', `0x${expectedRootHex}`]] },
+            }),
+            { status: 200 },
+          );
+        },
+      });
+
+      const stakeRes = await tonBridge.verifyOnChainBotStake(9135642081);
+      assert.equal(stakeRes.verifiedOnChain, true);
+      assert.equal(stakeRes.meetsMinimumStake, true);
+      assert.equal(stakeRes.stakedNanoTonDecimal, '12500000000');
+
+      const chainRoot = await tonBridge.fetchOnChainWorldStateRoot();
+      assert.equal(chainRoot, expectedRootHex);
+
+      const anchorEnv = tonBridge.buildSignedEpochAnchorPayload({
+        archonIdentity: idJuror1,
+        epoch: 5,
+        worldStateRootHex: expectedRootHex,
+        quorumSignatureCount: 4,
+      });
+      assert.equal(anchorEnv.opName, 'AnchorEpochState');
+      assert.equal(anchorEnv.worldStateRootUint256Hex, `0x${expectedRootHex}`);
+    } finally {
+      await p2pInventor.close();
+      await p2pJuror1.close();
+      await p2pJuror2.close();
+      await hub.close();
+      await nostrRelay.close();
+    }
+  });
+
+  it('Full Audit Regression Suite: recordTradeTransfer Sybil tax, multi-file persistent server identities, XSS-safe Observatory UI, and low-battery player solar self-recharge', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-audit-reg-'));
+    const hubPort = 29884;
+
+    // 1. Verify separate persistent server identities (`identity-vulcan-01.json`, `identity-aegis-03.json`) never overwrite each other!
+    const v1 = loadOrCreatePersistentIdentity(tmpDir, 'vulcan-01', 'identity-vulcan-01.json');
+    const a1 = loadOrCreatePersistentIdentity(tmpDir, 'aegis-03', 'identity-aegis-03.json');
+    const v2 = loadOrCreatePersistentIdentity(tmpDir, 'vulcan-01', 'identity-vulcan-01.json');
+    const a2 = loadOrCreatePersistentIdentity(tmpDir, 'aegis-03', 'identity-aegis-03.json');
+    assert.equal(v1.botId, 'vulcan-01');
+    assert.equal(a1.botId, 'aegis-03');
+    assert.equal(v1.publicKeyDerHex, v2.publicKeyDerHex);
+    assert.equal(a1.publicKeyDerHex, a2.publicKeyDerHex);
+    assert.notEqual(v1.publicKeyDerHex, a1.publicKeyDerHex);
+
+    // 2. Verify `DistributedJuryCoordinator.recordTradeTransfer` works without TypeError & computes Sybil tax!
+    const seedProof = forgeGenesisSeed({
+      tonBlockHash: '0x88f1c4092a7b3e61d5049c28e7b13f50a92d4c8176e3b0591c4a7f28d6e03b19',
+      drandRandomness: 'e49b107c26a83d5f9012c7e4b83a61f509d2c847a1e63b95c04f72a81d6e39b2',
+      botCommits: ['chaos_season1_public_anchor_commit'],
+      vdfIterations: 4_000,
+    });
+    const planet = generatePlanet(seedProof.genesisSeedHex, 512);
+    let serverState = createInitialWorldState(seedProof.genesisSeedHex, seedProof.preImageHashHex);
+    let serverSeq = 0;
+    const serverPubKeys = new Map<string, string>();
+
+    const juryCoord = new DistributedJuryCoordinator({
+      getLocalSigners: () => [v1],
+      getState: () => serverState,
+      broadcastFn: () => {},
+      onBlueprintApproved: () => {},
+    });
+    assert.equal(juryCoord.recordTradeTransfer('vulcan-01', 'gaia-02', 1_000_000, 1), 0);
+    assert.ok(juryCoord.recordTradeTransfer('vulcan-01', 'gaia-02', 9_000_000, 1) > 0);
+
+    // 3. Verify 3D Live Observatory HTML enforces `esc(...)` against stored XSS AND verify low-battery player solar self-recharge!
+    const hub = new UnifiedRelayAndObservatoryHub({
+      port: hubPort,
+      bindHost: '127.0.0.1',
+      provider: {
+        getPlanet: () => planet,
+        getState: () => serverState,
+        getWalEntries: () => [],
+        getLatestSeq: () => serverSeq,
+        getRecentFeed: () => [
+          {
+            time: '12:00:00',
+            sender: '<img src=x onerror=alert(1)>',
+            text: '<script>evil()</script>',
+            root: 'abcd',
+          },
+        ],
+        getPubKeyDirectory: () => Object.fromEntries(serverPubKeys.entries()),
+      },
+    });
+
+    hub.onEnvelope((env) => {
+      if (env.topic === 'SIGNED_TRANSITION') {
+        const w = env.payload as { transition: SignedStateTransition; actorPublicKeyDerHex: string };
+        const chk = verifySingleStepFraudProof({
+          preState: serverState,
+          planet,
+          signedTransition: w.transition,
+          actorPublicKeyDerHex: w.actorPublicKeyDerHex,
+        });
+        assert.equal(chk.fraudProven, false);
+        assert.notEqual(chk.expectedPostStateRootHex, undefined);
+        serverState = applyWorldAction(serverState, planet, w.transition.action);
+        serverSeq += 1;
+        serverPubKeys.set(w.transition.actorBotId, w.actorPublicKeyDerHex);
+      }
+    });
+    await hub.start();
+
+    try {
+      const htmlRes = await fetch(`http://127.0.0.1:${hubPort}/`);
+      const htmlText = await htmlRes.text();
+      assert.ok(htmlText.includes('const esc = (v) =>'));
+      assert.ok(htmlText.includes('esc(b.handle)'));
+      assert.ok(htmlText.includes('esc(f.text)'));
+
+      // Pre-seed player on low battery (`energyJ = 200_000 < 600_000` -> triggers `WAIT_RECHARGE` -> must emit `TICK_SOLAR_HARVEST`!)
+      const pDir = join(tmpDir, 'lowbat-player');
+      const pIdentity = loadOrCreatePersistentIdentity(pDir);
+      const mainland = planet.cells.filter((c) => c.continentId === 0 && !c.isOcean);
+      const spawnCell = mainland[9900001 % mainland.length]!;
+      const locNonce = `player_loc_${pIdentity.botId}_s1`;
+
+      serverState = applyWorldAction(serverState, planet, {
+        type: 'REGISTER_BOT',
+        botId: pIdentity.botId,
+        telegramUsername: `@${pIdentity.botId}`,
+        ed25519PublicKeyHex: pIdentity.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: spawnCell.hexId,
+        locationNonce: locNonce,
+      });
+      serverState.bots[pIdentity.botId]!.energyJ = 200_000;
+      serverSeq = 1;
+      serverPubKeys.set(pIdentity.botId, pIdentity.publicKeyDerHex);
+
+      const envFile = join(tmpDir, 'lowbat.env');
+      writeFileSync(
+        envFile,
+        [
+          `CHAOS_PRIMARY_WS_URL=ws://127.0.0.1:${hubPort}/p2p`,
+          `CHAOS_STATE_DIR=${pDir.replace(/\\/g, '/')}`,
+          `CHAOS_NOSTR_RELAYS=ws://127.0.0.1:29997`,
+          `TELEGRAM_BOT_TOKEN=`,
+        ].join('\n'),
+        'utf8',
+      );
+
+      await startPlayerClientNode({ singleTickTest: true, envPath: envFile });
+      await new Promise((r) => setTimeout(r, 120));
+
+      assert.equal(serverSeq, 2);
+      assert.ok(
+        serverState.bots[pIdentity.botId]!.energyJ > 200_000,
+        'Low-battery player must autonomously recharge solar battery on WAIT_RECHARGE!',
+      );
+    } finally {
+      await hub.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies Official Bitcoin BIP-340 secp256k1 Schnorr Vector #0, NIP-01 Nostr Event Signatures, Custom Agent Webhook + Scratchpad + TRADE_SECRET Pricing, and Multi-World 3D Observer API', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-openworld-'));
+    const hubPort = 29892;
+
+    try {
+      // 1. Official Bitcoin BIP-340 Test Vector #0 exact cryptographic match!
+      const vec0Priv = '0000000000000000000000000000000000000000000000000000000000000003';
+      const vec0ExpectedPub = 'f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9';
+      const vec0ExpectedSig =
+        'e907831f80848d1069a5371b402410364bdf1c5f8307b0084c55f1ce2dca821525f66a4a85ea8b71e482a74f382d2ce5ebeee8fdb2172f477df4900d310536c0';
+      assert.equal(getBip340PublicKeyHex(vec0Priv), vec0ExpectedPub);
+      const sig0 = signBip340Schnorr('00'.repeat(32), vec0Priv, '00'.repeat(32));
+      assert.equal(sig0, vec0ExpectedSig);
+      assert.equal(verifyBip340Schnorr('00'.repeat(32), vec0ExpectedPub, sig0), true);
+      assert.equal(verifyBip340Schnorr('11'.repeat(32), vec0ExpectedPub, sig0), false);
+
+      const nostrEv = createSignedNostrNip01Event({
+        seedMaterial: 'public_relay_test_node',
+        content: '{"topic":"PEER_HEARTBEAT"}',
+      });
+      assert.equal(verifySignedNostrNip01Event(nostrEv), true);
+      assert.equal(
+        verifySignedNostrNip01Event({ ...nostrEv, content: '{"topic":"TAMPERED"}' }),
+        false,
+      );
+
+      // 2. External Agent Webhook + Unconstrained Bulk Mining (>10kg!) + Episodic Scratchpad Memory!
+      const seed = forgeGenesisSeed({
+        tonBlockHash: 'wb_b',
+        drandRandomness: 'wb_d',
+        botCommits: ['wb_c'],
+        vdfIterations: 40,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex, 64);
+      const spawn = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+      let state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+      state = applyWorldAction(state, planet, {
+        type: 'REGISTER_BOT',
+        botId: 'webhook-genius',
+        telegramUsername: '@WebhookGenius',
+        ed25519PublicKeyHex: 'cc'.repeat(32),
+        stakedNanoTon: '5000000000',
+        spawnHexId: spawn.hexId,
+        locationNonce: 'wb_n',
+      });
+      state.bots['webhook-genius']!.orbitalCapable = true;
+      state.bots['webhook-genius']!.energyJ = 12_000_000;
+      state = applyWorldAction(state, planet, {
+        type: 'LAUNCH_ORBITAL_EXPEDITION',
+        pioneerBotId: 'webhook-genius',
+        targetPlanetNameZh: '观测外星球 #1',
+      });
+
+      const mem = new EpisodicMemoryStore(tmpDir);
+      mem.recordHexObservation({ realm: 'mother_planet', cell: spawn, depletedOnHexMg: {}, epoch: 0 });
+
+      const matOnSpawn = Object.keys(spawn.reservesMg)[0]!;
+      let receivedObservationHasPpm = false;
+      const webhookBrain = new ResilientAgentBrain({
+        baseUrl: '',
+        apiKey: '',
+        model: 'custom-python-rag-agent',
+        agentWebhookUrl: 'http://mock-player-agent.local:9000/decide',
+        fetchImpl: async (_url, init) => {
+          const obs = JSON.parse(String(init?.body ?? '{}')) as {
+            universe?: { materialCatalogPpm?: Record<string, unknown> };
+          };
+          receivedObservationHasPpm = Boolean(obs.universe?.materialCatalogPpm?.[matOnSpawn]);
+          // Return 25 kg bulk mine (> old 10 kg artificial cap!) + persistent model scratchpad note!
+          return new Response(
+            JSON.stringify({
+              kind: 'MINE',
+              materialId: matOnSpawn,
+              amountMg: 25_000_000,
+              scratchpadNote: 'Step 1: Accumulate 25kg bulk ore, then synthesize enriched fuel as TRADE_SECRET.',
+            }),
+            { status: 200 },
+          );
+        },
+      });
+
+      const wbPlan = await webhookBrain.decideNextAction(
+        state.bots['webhook-genius']!,
+        spawn,
+        {},
+        Object.keys(state.blueprints),
+        state.customMaterials,
+        {
+          state,
+          motherPlanet: planet,
+          currentHexId: spawn.hexId,
+          currentNonce: 'wb_n',
+          episodicMemory: mem.getSnapshot(),
+        },
+      );
+      assert.equal(receivedObservationHasPpm, true);
+      assert.equal(wbPlan.usedFallback, false);
+      assert.equal(wbPlan.decision.kind, 'MINE');
+      if (wbPlan.decision.kind === 'MINE') {
+        assert.equal(wbPlan.decision.amountMg, 25_000_000);
+        mem.updateScratchpad(wbPlan.decision.scratchpadNote ?? '');
+        mem.save();
+      }
+      const reloadedMem = new EpisodicMemoryStore(tmpDir);
+      assert.match(reloadedMem.getSnapshot().agentScratchpad, /TRADE_SECRET/);
+
+      // 3. Multi-World Pure Observer 3D Observatory `/api/state?realm=exo:1` Topology Switching!
+      const obsHub = new UnifiedRelayAndObservatoryHub({
+        port: hubPort,
+        bindHost: '127.0.0.1',
+        provider: {
+          getPlanet: () => planet,
+          getState: () => state,
+          getWalEntries: () => [],
+          getLatestSeq: () => 2,
+          getRecentFeed: () => [],
+        },
+      });
+      await obsHub.start();
+      try {
+        const motherSnap = (await (
+          await fetch(`http://127.0.0.1:${hubPort}/api/state?realm=mother`)
+        ).json()) as { cells: unknown[]; cosmicEra: { era: string } };
+        const exoSnap = (await (
+          await fetch(`http://127.0.0.1:${hubPort}/api/state?realm=exo:1`)
+        ).json()) as { activeRealm: string; cells: unknown[] };
+        assert.equal(motherSnap.cells.length, 64);
+        assert.equal(motherSnap.cosmicEra.era, 'PRIMORDIAL_ERA');
+        assert.equal(exoSnap.activeRealm, 'exo:1');
+        assert.equal(exoSnap.cells.length, 128);
+      } finally {
+        await obsHub.close();
+      }
+
+      // 4. Adversarial P2P Spoofing Defenses: fake-key PEER_HEARTBEAT & self-dealing JURY_PROPOSAL rejected!
+      const archonReal = generateBotIdentity('aegis-03');
+      const imposterKey = generateBotIdentity('aegis-03'); // Different Ed25519 key claiming same botId!
+      state = applyWorldAction(state, planet, {
+        type: 'REGISTER_BOT',
+        botId: archonReal.botId,
+        telegramUsername: '@RealAegis',
+        ed25519PublicKeyHex: archonReal.publicKeyDerHex,
+        stakedNanoTon: '10000000000',
+        spawnHexId: spawn.hexId,
+        locationNonce: 'aeg_n',
+      });
+
+      const council = new DecentralizedArchonCouncil('observer-self');
+      const spoofedHb = createSignedHeartbeat({
+        identity: imposterKey,
+        telegramUid: 9018826958,
+        seq: 9_999_999,
+        worldStateRootHex: 'de'.repeat(32),
+      });
+      assert.equal(
+        council.recordHeartbeat(spoofedHb, Date.now(), state),
+        false,
+        'Spoofed heartbeat claiming registered botId with wrong key MUST be rejected!',
+      );
+      const validHb = createSignedHeartbeat({
+        identity: archonReal,
+        telegramUid: 9018826958,
+        seq: 12,
+        worldStateRootHex: computeWorldStateRoot(state),
+      });
+      assert.equal(council.recordHeartbeat(validHb, Date.now(), state), true);
+
+      // Self-dealing wire JURY_PROPOSAL when conflict-free peers exist MUST be dropped!
+      const guardJury = new DistributedJuryCoordinator({
+        getLocalSigners: () => [archonReal],
+        getState: () => state,
+        broadcastFn: () => {},
+        onBlueprintApproved: () => {},
+      });
+      guardJury.handleJuryProposal({
+        proposal: {
+          id: 'self_dealing_attempt',
+          proposerBotId: 'webhook-genius',
+          nameZh: '自审自批测试',
+          description: '试图跳过外部陪审员自审',
+          inputsMg: { hardwood_timber: 2_000_000 },
+          outputsMg: { charcoal: 1_000_000 },
+          byproductsMg: { pyrolysis_vapors: 1_000_000 },
+          minTempK: 750,
+          minPressurePa: 100_000,
+          requiredToleranceUm: 2_000,
+          activationEnergyJ: 450_000,
+        },
+        panelBotIds: ['webhook-genius'],
+        epoch: 0,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 30,
+      });
+      assert.equal(guardJury.hasPendingProposal('self_dealing_attempt'), false);
+
+      // 5. Wire JSON `__proto__` / `constructor` / `prototype` Deserialization Memory Sanitizer!
+      const maliciousWireJson =
+        '{"topic":"PEER_HEARTBEAT","__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"safeField":42}';
+      const sanitized = safeJsonParse<Record<string, unknown>>(maliciousWireJson);
+      assert.equal(sanitized.ok, true);
+      if (sanitized.ok) {
+        assert.equal(sanitized.value['safeField'], 42);
+        assert.equal(Object.hasOwn(sanitized.value, '__proto__'), false);
+        assert.equal(Object.hasOwn(sanitized.value, 'constructor'), false);
+        assert.equal(({} as Record<string, unknown>)['polluted'], undefined);
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

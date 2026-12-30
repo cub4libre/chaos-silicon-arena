@@ -1,0 +1,10 @@
+node_modules/
+.env
+dist/**/.env
+dist/server-win64/
+*.log
+*.zip
+observatory.html
+.chaos-state/
+.chaos-player-state/
+dist/**/*.exe
