@@ -40,6 +40,7 @@ import {
 import { BlindPhysicsJurySession, verifySingleStepFraudProof } from '../../chaos-node/src/index.ts';
 import type { SignedStateTransition } from '../../chaos-node/src/index.ts';
 import { startPlayerClientNode } from '../src/player-client-runner.ts';
+import { runLiveSiliconArena } from '../src/live-arena-runner.ts';
 import { loadArenaClusterConfig, loadPlayerClientConfig } from '../src/env-loader.ts';
 import { FailoverP2pClient } from '../src/failover-p2p-client.ts';
 import { ResilientAgentBrain } from '../src/llm-brain.ts';
@@ -1687,6 +1688,48 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
         assert.equal(({} as Record<string, unknown>)['polluted'], undefined);
       }
     } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('runLiveSiliconArena completes full 19-step Genesis Awakening over loopback TCP without duplicate-apply collision', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-live-gen-'));
+    const prevEnv = {
+      CHAOS_STATE_DIR: process.env['CHAOS_STATE_DIR'],
+      CHAOS_PUBLIC_HUB_PORT: process.env['CHAOS_PUBLIC_HUB_PORT'],
+      BOT_VULCAN_PORT: process.env['BOT_VULCAN_PORT'],
+      BOT_GAIA_PORT: process.env['BOT_GAIA_PORT'],
+      BOT_AEGIS_PORT: process.env['BOT_AEGIS_PORT'],
+      BOT_VULCAN_TOKEN: process.env['BOT_VULCAN_TOKEN'],
+    };
+    try {
+      process.env['CHAOS_STATE_DIR'] = tmpDir;
+      process.env['CHAOS_PUBLIC_HUB_PORT'] = '29861';
+      process.env['BOT_VULCAN_PORT'] = '29761';
+      process.env['BOT_GAIA_PORT'] = '29762';
+      process.env['BOT_AEGIS_PORT'] = '29763';
+      process.env['BOT_VULCAN_TOKEN'] = 'offline_test';
+
+      await runLiveSiliconArena(false);
+
+      const seed = forgeGenesisSeed({
+        tonBlockHash: '0x88f1c4092a7b3e61d5049c28e7b13f50a92d4c8176e3b0591c4a7f28d6e03b19',
+        drandRandomness: 'e49b107c26a83d5f9012c7e4b83a61f509d2c847a1e63b95c04f72a81d6e39b2',
+        botCommits: ['chaos_season1_public_anchor_commit'],
+        vdfIterations: 4_000,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex, 512);
+      const rec = new CrashSafeWalStore(tmpDir).recover(planet, seed.preImageHashHex);
+      assert.equal(rec.latestSeq, 19);
+      assert.ok(rec.state.bots['vulcan-01']);
+      assert.ok(rec.state.bots['gaia-02']);
+      assert.ok(rec.state.bots['aegis-03']);
+      assert.ok(rec.state.blueprints['malachite_copper_smelting']);
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });

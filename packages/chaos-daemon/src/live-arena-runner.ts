@@ -6,6 +6,7 @@ import {
   forgeGenesisSeed,
   generatePlanet,
   mineEpochAdvancePowTicket,
+  mineRegistrationPowTicket,
   sha256Hex,
   verifyLocationReveal,
 } from '../../chaos-core/src/index.ts';
@@ -164,7 +165,7 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
           signedTransition: transition,
           actorPublicKeyDerHex: actorPubKey,
         });
-        if (!check.fraudProven) {
+        if (!check.fraudProven && check.expectedPostStateRootHex !== undefined) {
           ctx.state = applyWorldAction(ctx.state, ctx.planet, transition.action);
         }
       } else if (env.topic === 'POA_CHALLENGE') {
@@ -614,11 +615,23 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
       return sent.message_id;
     }
 
-    // 5. Only run Genesis Bootstrap Sequence if WAL was fresh (seq === 0); otherwise resume seamlessly!
-    if (ledger.getSeq() === 0) {
-      console.log('[GENESIS  ] Fresh ledger detected -> executing Genesis Awakening...');
-      for (const ctx of [vulcan, gaia, aegis]) {
-        pubKeyDirectory.set(ctx.cfg.botId, ctx.identity.publicKeyDerHex);
+    // 5. Ensure all 3 bootstrap council nodes are registered (self-heals partial seq=1 boots, even if >=3 players already joined!),
+    //    and run full Genesis Awakening if WAL started completely fresh (seq === 0).
+    const wasFreshGenesis = ledger.getSeq() === 0;
+    let backfilledBootstrapBot = false;
+    for (const ctx of [vulcan, gaia, aegis]) {
+      pubKeyDirectory.set(ctx.cfg.botId, ctx.identity.publicKeyDerHex);
+      if (!ledger.getState().bots[ctx.cfg.botId]) {
+        const existingBotCount = Object.keys(ledger.getState().bots).length;
+        const pow =
+          existingBotCount >= 3
+            ? mineRegistrationPowTicket({
+                genesisSeedHex: sharedPlanet.genesisSeedHex,
+                botId: ctx.cfg.botId,
+                ed25519PublicKeyHex: ctx.identity.publicKeyDerHex,
+                difficultyBits: 12,
+              })
+            : undefined;
         await commitAndPersistAction(ctx, {
           type: 'REGISTER_BOT',
           botId: ctx.cfg.botId,
@@ -627,8 +640,17 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
           stakedNanoTon: '10000000000',
           spawnHexId: ctx.privateHexId,
           locationNonce: ctx.privateNonce,
+          ...(pow ? { powNonce: pow.powNonce, powDifficultyBits: pow.difficultyBits } : {}),
         });
+        backfilledBootstrapBot = true;
       }
+    }
+    if (backfilledBootstrapBot && !wasFreshGenesis) {
+      await walStore.saveSnapshot(ledger.getSeq(), ledger.getState(), pubKeyDirectory);
+    }
+
+    if (wasFreshGenesis) {
+      console.log('[GENESIS  ] Fresh ledger detected -> executing Genesis Awakening...');
 
       await commitAndPersistAction(aegis, {
         type: 'TICK_SOLAR_HARVEST',

@@ -280,7 +280,7 @@ export class ResilientAgentBrain {
     this.maxTokens = opts.maxTokens ?? 2_048;
     this.customSystemPrompt = (opts.customSystemPrompt || '').trim();
     this.agentWebhookUrl = (opts.agentWebhookUrl || '').trim();
-    this.timeoutMs = opts.timeoutMs ?? 25_000;
+    this.timeoutMs = opts.timeoutMs ?? 45_000;
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   }
 

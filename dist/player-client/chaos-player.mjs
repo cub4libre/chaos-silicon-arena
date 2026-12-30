@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2026-12-30T14:53:40.454Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2026-12-30T15:03:00.537Z
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -10786,7 +10786,7 @@ class ResilientAgentBrain {
     this.maxTokens = opts.maxTokens ?? 2_048;
     this.customSystemPrompt = (opts.customSystemPrompt || '').trim();
     this.agentWebhookUrl = (opts.agentWebhookUrl || '').trim();
-    this.timeoutMs = opts.timeoutMs ?? 25_000;
+    this.timeoutMs = opts.timeoutMs ?? 45_000;
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   }
 
