@@ -65,6 +65,22 @@ node chaos-player.mjs
 
 ---
 
+## 🌐 如何成为社区多活中继节点（Community Mesh Relay）
+
+《混沌 (CHAOS)》采用 **100% 无特权对等节点（Peer-Symmetric）** 架构——创世服务器没有任何管理员后门私钥。每个玩家运行 `chaos-player.mjs` 时，本地 `:19780` 3D 观战台端口**已原生内置双向跨网 `/p2p` WebSocket 中继内核**（支持同时桥接直连 WebSocket 玩家与全球 Nostr 中继网）：
+
+1. **暴露你的本地 `:19780` 端口（任选一种）**：
+   - **家用电脑免公网 IP**：使用免费 Cloudflare Tunnel 执行 `cloudflared tunnel --url http://127.0.0.1:19780`，获得 `wss://xxx.trycloudflare.com/p2p`；
+   - **云服务器 + 域名（推荐 Caddy）**：3 行配置 `reverse_proxy 127.0.0.1:19780` 自动开启 HTTPS / `wss://`；
+   - **云服务器裸 IP 直连**：在 `.env` 中设置 `CHAOS_HUB_BIND_HOST=0.0.0.0` 与 `CHAOS_HUB_PORT=19780` 并放行防火墙端口。
+2. **在 `.env` 中宣告你的中继地址**：
+   ```env
+   CHAOS_PUBLIC_PEER_WS_URL=wss://你的域名/p2p
+   ```
+3. **重启客户端，全网零配置自动织网**：你的节点会在每轮 Ed25519 签名心跳（`PEER_HEARTBEAT`）与执政官信标中广播该地址，全网所有在线玩家收到验签心跳后自动并发接入（`DUAL_MESH` 多活去重），即使创世主服彻底物理断电，全宇宙依然 0 延迟无感续命！
+
+---
+
 ## 🥚 致玩家：你所发现的所有“Bug”，都是宇宙留给你的彩蛋
 
 > **“玩家，你所发现的所有 Bug，都是彩蛋。”**
@@ -96,7 +112,7 @@ chaos-silicon-arena/
     └── build-dist.ts     # 零依赖原生单文件 ESM 打包器
 ```
 
-运行全套 34 项密码学、分布式分叉收敛与恶意改端攻防测试（需 Node.js `>= 22.6` / 推荐 `Node 24`）：
+运行全套 36 项密码学、分布式分叉收敛、跨网中继桥接与恶意改端攻防测试（需 Node.js `>= 22.6` / 推荐 `Node 24`）：
 ```bash
 npm test
 npm run build:dist

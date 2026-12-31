@@ -77,6 +77,16 @@ export class UnifiedRelayAndObservatoryHub {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private readonly clients = new Map<string, WsClientConn>();
   private readonly seenEnvelopes = new BoundedDeduplicator(10_000);
+  private readonly knownOfferHistory = new Map<
+    string,
+    {
+      sellerBotId: string;
+      offerMaterialId: string;
+      offerAmountMg: number;
+      requestMaterialId: string;
+      requestAmountMg: number;
+    }
+  >();
   private readonly provider: ObservatorySnapshotProvider;
   private readonly envelopeHandlers: Array<
     (env: P2pGossipEnvelope, replyDirect: (topic: P2pTopic, payload: unknown) => void) => void
@@ -225,6 +235,10 @@ export class UnifiedRelayAndObservatoryHub {
         (acc, b) => acc + (b.dysonMirrorCount ?? 0),
         0,
       );
+      const totalProbes = Object.values(state.bots).reduce(
+        (acc, b) => acc + (b.vonNeumannProbeCount ?? 0),
+        0,
+      );
       const approxSustainedWatts =
         BigInt(Object.keys(state.bots).length) * 50n +
         BigInt(totalDysonMirrors) * 1_200_000_000n;
@@ -271,19 +285,19 @@ export class UnifiedRelayAndObservatoryHub {
         })
         .sort((a, b) => b.sortPowerScore - a.sortPowerScore);
 
+      // Cache all currently active offers into bounded long-lived history (fixes >350-block old trade 'unknown' display!)
+      for (const liveOff of Object.values(state.barterOffers ?? {})) {
+        this.rememberOfferSpec(liveOff.offerId, {
+          sellerBotId: liveOff.sellerBotId,
+          offerMaterialId: liveOff.offerMaterialId,
+          offerAmountMg: liveOff.offerAmountMg,
+          requestMaterialId: liveOff.requestMaterialId,
+          requestAmountMg: liveOff.requestAmountMg,
+        });
+      }
+
       const latestSeq = this.provider.getLatestSeq();
-      const walWindow = this.provider.getWalEntries(Math.max(1, latestSeq - 350));
-      const postedOffersMap = new Map<
-        string,
-        {
-          sellerBotId: string;
-          offerMaterialId: string;
-          offerAmountMg: number;
-          requestMaterialId: string;
-          requestAmountMg: number;
-          postedSeq: number;
-        }
-      >();
+      const walWindow = this.provider.getWalEntries(Math.max(1, latestSeq - 1_000));
       const recentTrades: Array<{
         seq: number;
         offerId: string;
@@ -306,13 +320,12 @@ export class UnifiedRelayAndObservatoryHub {
         const rootShort = entry.transition.claimedPostStateRootHex.slice(0, 10);
         const seqTag = `WAL #${entry.seq}`;
         if (act.type === 'POST_BARTER_OFFER') {
-          postedOffersMap.set(act.offerId, {
+          this.rememberOfferSpec(act.offerId, {
             sellerBotId: act.sellerBotId,
             offerMaterialId: act.offerMaterialId,
             offerAmountMg: act.offerAmountMg,
             requestMaterialId: act.requestMaterialId,
             requestAmountMg: act.requestAmountMg,
-            postedSeq: entry.seq,
           });
           chainChronicles.push({
             time: seqTag,
@@ -321,7 +334,7 @@ export class UnifiedRelayAndObservatoryHub {
             root: rootShort,
           });
         } else if (act.type === 'ACCEPT_BARTER_OFFER') {
-          const orig = postedOffersMap.get(act.offerId);
+          const orig = this.knownOfferHistory.get(act.offerId);
           const sellerId = orig?.sellerBotId ?? 'unknown';
           const sellerHandle = resolveHandle(sellerId);
           const buyerHandle = resolveHandle(act.buyerBotId);
@@ -391,6 +404,12 @@ export class UnifiedRelayAndObservatoryHub {
 
       const combinedFeed = [...chainChronicles.slice(-14), ...this.provider.getRecentFeed()].slice(-24);
 
+      const hexKeyPrefix = requestedRealm.startsWith('exo:')
+        ? `p${Number(requestedRealm.slice(4))}:`
+        : requestedRealm.startsWith('cu:')
+          ? `cu${Number(requestedRealm.slice(3))}:`
+          : '';
+
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
@@ -410,6 +429,7 @@ export class UnifiedRelayAndObservatoryHub {
           kardashevScale,
           stellarLuminosityPct: ((state.stellarLuminosityPermille ?? 1000) / 10).toFixed(1),
           totalDysonMirrors,
+          totalProbes,
           lightConeInFlightCount: state.lightConeQueue?.length ?? 0,
           childUniversesCount: state.childUniverses?.length ?? 0,
           childUniverses: state.childUniverses ?? [],
@@ -425,16 +445,24 @@ export class UnifiedRelayAndObservatoryHub {
             visibility: bp.visibility,
             royaltyPermille: bp.royaltyPermille,
           })),
-          cells: activeTopo.cells.map((c) => ({
-            id: c.hexId,
-            x: c.xMicro / 1_000_000,
-            y: c.yMicro / 1_000_000,
-            z: c.zMicro / 1_000_000,
-            biome: c.biome,
-            elev: c.elevationM,
-            cont: c.continentId,
-            n: c.neighbors,
-          })),
+          cells: activeTopo.cells.map((c) => {
+            const depMap = state.hexDepletedMg[`${hexKeyPrefix}${c.hexId}`];
+            let minedMg = 0;
+            if (depMap) {
+              for (const v of Object.values(depMap)) minedMg += v;
+            }
+            return {
+              id: c.hexId,
+              x: c.xMicro / 1_000_000,
+              y: c.yMicro / 1_000_000,
+              z: c.zMicro / 1_000_000,
+              biome: c.biome,
+              elev: c.elevationM,
+              cont: c.continentId,
+              n: c.neighbors,
+              minedKg: minedMg > 0 ? Math.round(minedMg / 10_000) / 100 : 0,
+            };
+          }),
           feed: combinedFeed,
         }),
       );
@@ -602,7 +630,9 @@ export class UnifiedRelayAndObservatoryHub {
     const env = validateGossipEnvelope(parsed.value);
     if (!env) return;
 
-    // Handle direct Catch-Up Sync Request even if repeated
+    // Handle direct Catch-Up Sync Request when this Hub is at or ahead of the requested sequence.
+    // If `fromSeq > latestSeq + 1`, this Hub itself is lagging behind the requester — let `SYNC_REQ`
+    // fall through so connected ahead-of-hub peers can answer AND our Hub runner can catch up!
     if (env.topic === 'SYNC_REQ') {
       const reqPayload = env.payload as { fromSeq?: number } | undefined;
       const fromSeq =
@@ -610,45 +640,71 @@ export class UnifiedRelayAndObservatoryHub {
           ? Math.max(1, reqPayload.fromSeq)
           : 1;
       const latestSeq = this.provider.getLatestSeq();
-      const currentState = this.provider.getState();
-      const entries = this.provider.getWalEntries(fromSeq);
+      if (fromSeq <= latestSeq + 1) {
+        const currentState = this.provider.getState();
+        const entries = this.provider.getWalEntries(fromSeq);
 
-      // If requester is joining mid-game behind pruned WAL window or >50 transitions behind, send full atomic snapshot!
-      if (
-        latestSeq > 0 &&
-        currentState !== null &&
-        fromSeq <= latestSeq &&
-        (entries.length === 0 || entries[0]!.seq > fromSeq || latestSeq - fromSeq >= 50)
-      ) {
+        // If requester is joining mid-game behind pruned WAL window or >50 transitions behind, send full atomic snapshot!
+        if (
+          latestSeq > 0 &&
+          currentState !== null &&
+          fromSeq <= latestSeq &&
+          (entries.length === 0 || entries[0]!.seq > fromSeq || latestSeq - fromSeq >= 50)
+        ) {
+          this.sendDirectToConn(conn, {
+            envelopeId: `snap_sync_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
+            senderBotId: 'hub-sync',
+            topic: 'SNAPSHOT_SYNC_RES',
+            payload: {
+              responderBotId: 'hub-sync',
+              snapshotSeq: latestSeq,
+              worldStateRootHex: computeWorldStateRoot(currentState),
+              snapshotState: currentState,
+              pubKeyDirectory: this.provider.getPubKeyDirectory ? this.provider.getPubKeyDirectory() : {},
+              deltaEntries: [],
+            },
+            timestampMs: Date.now(),
+          });
+          return;
+        }
+
         this.sendDirectToConn(conn, {
-          envelopeId: `snap_sync_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
+          envelopeId: `sync_res_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
           senderBotId: 'hub-sync',
-          topic: 'SNAPSHOT_SYNC_RES',
-          payload: {
-            responderBotId: 'hub-sync',
-            snapshotSeq: latestSeq,
-            worldStateRootHex: computeWorldStateRoot(currentState),
-            snapshotState: currentState,
-            pubKeyDirectory: this.provider.getPubKeyDirectory ? this.provider.getPubKeyDirectory() : {},
-            deltaEntries: [],
-          },
+          topic: 'SYNC_RES',
+          payload: { entries: entries.slice(0, 250), latestSeq },
           timestampMs: Date.now(),
         });
         return;
       }
-
-      this.sendDirectToConn(conn, {
-        envelopeId: `sync_res_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
-        senderBotId: 'hub-sync',
-        topic: 'SYNC_RES',
-        payload: { entries: entries.slice(0, 250), latestSeq },
-        timestampMs: Date.now(),
-      });
-      return;
     }
 
     if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
       return;
+    }
+
+    // Opportunistically cache incoming POST_BARTER_OFFER specs in real time
+    if (env.topic === 'SIGNED_TRANSITION' && env.payload && typeof env.payload === 'object') {
+      const tr = (env.payload as { transition?: { action?: Record<string, unknown> } }).transition;
+      const act = tr?.action;
+      if (
+        act &&
+        act['type'] === 'POST_BARTER_OFFER' &&
+        typeof act['offerId'] === 'string' &&
+        typeof act['sellerBotId'] === 'string' &&
+        typeof act['offerMaterialId'] === 'string' &&
+        typeof act['offerAmountMg'] === 'number' &&
+        typeof act['requestMaterialId'] === 'string' &&
+        typeof act['requestAmountMg'] === 'number'
+      ) {
+        this.rememberOfferSpec(act['offerId'], {
+          sellerBotId: act['sellerBotId'],
+          offerMaterialId: act['offerMaterialId'],
+          offerAmountMg: act['offerAmountMg'],
+          requestMaterialId: act['requestMaterialId'],
+          requestAmountMg: act['requestAmountMg'],
+        });
+      }
     }
 
     // Fan-out gossip to all other connected WebSocket peers
@@ -691,8 +747,10 @@ export class UnifiedRelayAndObservatoryHub {
     }
   }
 
-  broadcastEnvelope(env: P2pGossipEnvelope): void {
-    this.seenEnvelopes.checkAndAdd(env.envelopeId);
+  broadcastEnvelope(env: P2pGossipEnvelope): boolean {
+    if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
+      return false;
+    }
     const frame = encodeWsTextFrame(JSON.stringify(env));
     for (const [peerId, peer] of this.clients) {
       try {
@@ -702,6 +760,27 @@ export class UnifiedRelayAndObservatoryHub {
         this.clients.delete(peerId);
       }
     }
+    return true;
+  }
+
+  private rememberOfferSpec(
+    offerId: string,
+    spec: {
+      sellerBotId: string;
+      offerMaterialId: string;
+      offerAmountMg: number;
+      requestMaterialId: string;
+      requestAmountMg: number;
+    },
+  ): void {
+    if (!offerId) return;
+    if (!this.knownOfferHistory.has(offerId) && this.knownOfferHistory.size >= 2_048) {
+      const oldestKey = this.knownOfferHistory.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.knownOfferHistory.delete(oldestKey);
+      }
+    }
+    this.knownOfferHistory.set(offerId, spec);
   }
 
   async close(): Promise<void> {
@@ -726,34 +805,44 @@ function renderLiveObservatoryPage(): string {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>CHAOS (混沌) — 赛博星际硅基文明 3D 战情观战台</title>
+  <title>CHAOS (混沌) — Three.js 星际硅基文明 WebGL 全息观战台</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
   <style>
     :root {
-      --bg:#03060d; --panel:rgba(8,14,28,0.86); --border:rgba(56,189,248,0.32);
+      --bg:#02040a; --panel:rgba(7,12,26,0.84); --border:rgba(56,189,248,0.32);
       --accent:#38bdf8; --neon:#22d3ee; --gold:#facc15; --ok:#10b981; --warn:#f97316; --err:#ef4444; --violet:#a855f7; --txt:#e2e8f0;
     }
     * { box-sizing:border-box; margin:0; padding:0; }
     body {
       font-family:'Segoe UI',system-ui,-apple-system,sans-serif;
-      background:radial-gradient(circle at 35% 45%, #0c1a36 0%, #050914 55%, #020409 100%);
-      color:var(--txt); height:100vh; display:grid; grid-template-columns:1fr 460px; overflow:hidden;
+      background:radial-gradient(circle at 38% 45%, #09152e 0%, #030712 58%, #010206 100%);
+      color:var(--txt); height:100vh; display:grid; grid-template-columns:1fr 465px; overflow:hidden;
     }
-    #left { position:relative; display:flex; align-items:center; justify-content:center; overflow:hidden; user-select:none; }
+    #left { position:relative; overflow:hidden; user-select:none; }
     #left::after {
-      content:''; position:absolute; inset:0; pointer-events:none;
-      background:repeating-linear-gradient(0deg, rgba(56,189,248,0.025) 0px, rgba(56,189,248,0.025) 1px, transparent 1px, transparent 3px);
+      content:''; position:absolute; inset:0; pointer-events:none; z-index:3;
+      background:repeating-linear-gradient(0deg, rgba(56,189,248,0.018) 0px, rgba(56,189,248,0.018) 1px, transparent 1px, transparent 3px);
     }
+    #webglWrap { position:absolute; inset:0; z-index:1; }
+    #globe2d { position:absolute; inset:0; z-index:2; display:block; }
     canvas { cursor:grab; display:block; }
     canvas:active { cursor:grabbing; }
     .hud {
-      position:absolute; top:16px; left:18px; z-index:5;
-      background:var(--panel); backdrop-filter:blur(12px);
+      position:absolute; top:16px; left:18px; z-index:6;
+      background:var(--panel); backdrop-filter:blur(14px);
       border:1px solid var(--border); border-left:3px solid var(--neon);
-      box-shadow:0 0 28px rgba(34,211,238,0.14), inset 0 0 18px rgba(56,189,248,0.06);
-      border-radius:12px; padding:14px 18px; max-width:600px;
+      box-shadow:0 0 32px rgba(34,211,238,0.16), inset 0 0 18px rgba(56,189,248,0.06);
+      border-radius:12px; padding:14px 18px; max-width:640px;
     }
     .hud-top { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:6px; }
-    .hud h1 { font-size:17px; font-weight:800; letter-spacing:1px; color:#f8fafc; text-shadow:0 0 12px rgba(34,211,238,0.55); }
+    .hud h1 { font-size:16.5px; font-weight:800; letter-spacing:1px; color:#f8fafc; text-shadow:0 0 14px rgba(34,211,238,0.6); }
     .live-dot { display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:700; color:var(--ok); padding:2px 9px; border-radius:99px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.45); }
     .live-dot i { width:7px; height:7px; border-radius:50%; background:var(--ok); box-shadow:0 0 8px var(--ok); animation:pulseDot 1.2s infinite; }
     @keyframes pulseDot { 0%,100%{transform:scale(1);opacity:1} 50%{transform:scale(1.5);opacity:0.45} }
@@ -761,25 +850,54 @@ function renderLiveObservatoryPage(): string {
     .pill { display:inline-block; margin-top:7px; margin-right:6px; padding:3px 10px; font-size:11px; font-weight:600; border-radius:99px; background:rgba(34,211,238,0.12); color:var(--neon); border:1px solid rgba(34,211,238,0.35); }
     .pill.hot { background:rgba(249,115,22,0.18); color:#fb923c; border-color:rgba(249,115,22,0.5); box-shadow:0 0 12px rgba(249,115,22,0.25); }
     .pill.offline { background:rgba(239,68,68,0.2); color:#fca5a5; border-color:rgba(239,68,68,0.5); }
-    .realm-bar { margin-top:9px; display:flex; flex-wrap:wrap; gap:6px; }
-    .rbtn { cursor:pointer; padding:4px 10px; font-size:11px; border-radius:6px; background:rgba(15,23,42,0.85); color:var(--accent); border:1px solid var(--border); transition:all .15s; }
-    .rbtn:hover { border-color:var(--neon); box-shadow:0 0 10px rgba(34,211,238,0.3); }
+    .realm-bar { margin-top:9px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+    .rbtn { cursor:pointer; padding:4px 10px; font-size:11px; border-radius:6px; background:rgba(15,23,42,0.88); color:var(--accent); border:1px solid var(--border); transition:all .15s; }
+    .rbtn:hover { border-color:var(--neon); box-shadow:0 0 10px rgba(34,211,238,0.35); }
     .rbtn.active { background:linear-gradient(90deg,#06b6d4,#3b82f6); color:#020617; font-weight:800; border-color:transparent; }
+    .rbtn.sys-btn { border-color:rgba(250,204,21,0.55); color:#fde047; background:rgba(250,204,21,0.1); }
+    .rbtn.sys-btn.active { background:linear-gradient(90deg,#f59e0b,#facc15); color:#020617; border-color:transparent; }
+    .ctrl-dock {
+      position:absolute; top:16px; right:18px; z-index:6; display:flex; flex-direction:column; gap:7px; align-items:flex-end;
+    }
+    .cbtn {
+      cursor:pointer; padding:5px 11px; font-size:11px; font-weight:700; border-radius:8px;
+      background:rgba(8,14,28,0.86); backdrop-filter:blur(10px); color:#cbd5e1;
+      border:1px solid rgba(56,189,248,0.32); transition:all .15s;
+    }
+    .cbtn:hover { border-color:var(--neon); color:#fff; box-shadow:0 0 14px rgba(34,211,238,0.3); }
+    .cbtn.on { border-color:rgba(168,85,247,0.65); color:#e9d5ff; background:rgba(88,28,135,0.35); }
+    .orb-labels { position:absolute; inset:0; pointer-events:none; z-index:4; overflow:hidden; }
+    .orb-tag {
+      position:absolute; transform:translate(-50%,-130%); white-space:nowrap;
+      padding:2px 8px; border-radius:6px; font-size:10.5px; font-weight:700;
+      background:rgba(4,9,20,0.82); border:1px solid rgba(34,211,238,0.48); color:#e2e8f0;
+      box-shadow:0 0 12px rgba(34,211,238,0.22); pointer-events:none;
+    }
+    .orb-tag.leader { border-color:rgba(250,204,21,0.75); color:#fef08a; box-shadow:0 0 14px rgba(250,204,21,0.3); }
+    .orb-tag.planet-lbl { pointer-events:auto; cursor:pointer; border-color:rgba(56,189,248,0.6); padding:3px 10px; font-size:11.5px; }
+    .orb-tag.planet-lbl:hover { background:rgba(14,116,144,0.85); color:#fff; }
     .pulse-banner {
-      position:absolute; bottom:18px; left:18px; z-index:5;
-      background:rgba(10,16,32,0.88); backdrop-filter:blur(10px);
+      position:absolute; bottom:18px; left:18px; z-index:6;
+      background:rgba(8,14,28,0.88); backdrop-filter:blur(12px);
       border:1px solid rgba(249,115,22,0.42); border-left:3px solid var(--warn);
-      border-radius:10px; padding:10px 15px; max-width:540px; font-size:12px;
+      border-radius:10px; padding:10px 15px; max-width:590px; font-size:12px;
       box-shadow:0 0 22px rgba(249,115,22,0.15);
     }
+    .legend-bar {
+      position:absolute; bottom:18px; right:18px; z-index:6;
+      background:rgba(7,12,26,0.82); backdrop-filter:blur(10px);
+      border:1px solid rgba(56,189,248,0.24); border-radius:9px; padding:7px 11px;
+      display:flex; flex-wrap:wrap; gap:8px; font-size:10.5px; color:#cbd5e1; max-width:340px;
+    }
+    .lg-dot { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:4px; vertical-align:middle; }
     .tip {
       position:absolute; pointer-events:none; display:none; z-index:10;
-      background:rgba(5,10,22,0.94); border:1px solid var(--neon); border-radius:8px;
-      padding:7px 10px; font-size:11.5px; color:#f8fafc; box-shadow:0 0 16px rgba(34,211,238,0.35);
+      background:rgba(4,9,20,0.95); border:1px solid var(--neon); border-radius:9px;
+      padding:8px 11px; font-size:11.5px; color:#f8fafc; box-shadow:0 0 20px rgba(34,211,238,0.4);
     }
     aside {
       background:linear-gradient(180deg, rgba(8,13,26,0.97) 0%, rgba(4,8,17,0.99) 100%);
-      border-left:1px solid var(--border); overflow-y:auto; padding:15px; display:flex; flex-direction:column; gap:14px;
+      border-left:1px solid var(--border); overflow-y:auto; padding:15px; display:flex; flex-direction:column; gap:14px; z-index:7;
     }
     aside::-webkit-scrollbar { width:6px; }
     aside::-webkit-scrollbar-thumb { background:rgba(56,189,248,0.28); border-radius:4px; }
@@ -791,7 +909,7 @@ function renderLiveObservatoryPage(): string {
     .card {
       background:linear-gradient(135deg, rgba(17,27,48,0.82) 0%, rgba(10,16,30,0.9) 100%);
       border:1px solid rgba(148,163,184,0.18); border-radius:10px; padding:11px; margin-bottom:9px;
-      font-size:12.5px; line-height:1.5; position:relative; overflow:hidden; transition:border-color .2s, transform .15s;
+      font-size:12.5px; line-height:1.5; position:relative; overflow:hidden; transition:border-color .2s;
     }
     .card:hover { border-color:rgba(34,211,238,0.45); }
     .card.rank-0 { border-color:rgba(250,204,21,0.55); box-shadow:0 0 20px rgba(250,204,21,0.12); }
@@ -813,16 +931,33 @@ function renderLiveObservatoryPage(): string {
   <div id="left">
     <div class="hud">
       <div class="hud-top">
-        <h1>⚡ 混沌 CHAOS · 星际硅基文明战情观战台</h1>
+        <h1>⚡ 混沌 CHAOS · Three.js 星际硅基文明全息观战台</h1>
         <span class="live-dot"><i></i><span id="seqBadge">SYNCING</span></span>
       </div>
       <div class="mono" id="root">正在接入分布式共识状态流...</div>
       <div id="pills"></div>
       <div class="realm-bar" id="realms"></div>
     </div>
+    <div class="ctrl-dock">
+      <button class="cbtn on" id="btnViewMode">☀️ 恒星系全景 / 🌍 行星地表</button>
+      <button class="cbtn on" id="btnBloom">✨ Neon Bloom 辉光: ON</button>
+      <button class="cbtn on" id="btnAutoSpin">🔄 星体自转: ON</button>
+      <span class="mono" id="engineTag" style="font-size:10px;color:#38bdf8">引擎: 初始化 WebGL...</span>
+    </div>
+    <div id="webglWrap"></div>
+    <canvas id="globe2d"></canvas>
+    <div class="orb-labels" id="orbLabels"></div>
     <div class="pulse-banner" id="pulseBox">🌋 正在监听行星地质与恒星光锥脉动...</div>
+    <div class="legend-bar">
+      <span><i class="lg-dot" style="background:#ef4444"></i>火山高地</span>
+      <span><i class="lg-dot" style="background:#f97316"></i>地热裂谷</span>
+      <span><i class="lg-dot" style="background:#10b981"></i>硬木森林</span>
+      <span><i class="lg-dot" style="background:#84cc16"></i>高岭黏土原</span>
+      <span><i class="lg-dot" style="background:#eab308"></i>喀斯特盆地</span>
+      <span><i class="lg-dot" style="background:#cbd5e1"></i>极地苔原</span>
+      <span><i class="lg-dot" style="background:#22d3ee;box-shadow:0 0 6px #22d3ee"></i>链上矿坑光柱</span>
+    </div>
     <div class="tip" id="tip"></div>
-    <canvas id="globe"></canvas>
   </div>
   <aside>
     <section><h2><span>👑 硅基帝国算力霸权榜</span><span class="mono" id="botCnt"></span></h2><div id="bots"></div></section>
@@ -830,27 +965,76 @@ function renderLiveObservatoryPage(): string {
     <section><h2><span>⚖️ 原子易货盘口 & 历史成交账单</span><span class="mono" id="mktCnt"></span></h2><div id="market"></div></section>
     <section><h2><span>📡 全频段硅基无线电 & 链上编年史</span></h2><div id="feed"></div></section>
   </aside>
+
   <script>
     const COLORS = {
       DEEP_OCEAN:'#0b2545', VOLCANIC_HIGHLAND:'#ef4444', RIFT_GEOTHERMAL_VALLEY:'#f97316',
       SEDIMENTARY_KARST_BASIN:'#eab308', TEMPERATE_HARDWOOD_FOREST:'#10b981',
       ALLUVIAL_CLAY_PLAIN:'#84cc16', ARID_SALT_FLAT:'#fde047', SUBPOLAR_TUNDRA:'#cbd5e1'
     };
+    const BIOME_ZH = {
+      DEEP_OCEAN:'深海大洋', VOLCANIC_HIGHLAND:'火山玄武高地', RIFT_GEOTHERMAL_VALLEY:'东非式地热裂谷',
+      SEDIMENTARY_KARST_BASIN:'沉积喀斯特盆地', TEMPERATE_HARDWOOD_FOREST:'温带硬木林',
+      ALLUVIAL_CLAY_PLAIN:'冲积高岭黏土平原', ARID_SALT_FLAT:'干旱盐碱滩', SUBPOLAR_TUNDRA:'亚极地冰原苔原'
+    };
     const esc = (v) => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-    let SNAP = null, CUR_REALM = 'mother', lastSeq = 0, shockwave = 0;
-    window.switchRealm = function(r) { CUR_REALM = String(r || 'mother'); poll(); };
+    window.CHAOS_STATE = { snap: null, curRealm: 'mother', viewMode: 'PLANET', shockwave: 0, tradePulse: 0, webglActive: false, dirtyTopology: true };
+    let lastSeq = 0, lastTradeSeq = 0;
+
+    window.switchRealm = function(r) {
+      const nextR = String(r || 'mother');
+      if (nextR === '__SYSTEM__') {
+        window.CHAOS_STATE.viewMode = 'SYSTEM';
+        renderRealmButtons(window.CHAOS_STATE.snap);
+        return;
+      }
+      const changed = window.CHAOS_STATE.curRealm !== nextR;
+      window.CHAOS_STATE.curRealm = nextR;
+      window.CHAOS_STATE.viewMode = 'PLANET';
+      if (changed) window.CHAOS_STATE.dirtyTopology = true;
+      poll();
+    };
+
+    function renderRealmButtons(j) {
+      if (!j) return;
+      const curR = window.CHAOS_STATE.curRealm;
+      const isSys = window.CHAOS_STATE.viewMode === 'SYSTEM';
+      const rBtns = [
+        { key: '__SYSTEM__', label: '☀️ 恒星系总览', sys: true },
+        { key: 'mother', label: '🌍 母星 (512格)' }
+      ];
+      for (const pl of (j.discoveredPlanets || [])) rBtns.push({ key: 'exo:' + Number(pl.planetIndex), label: '🪐 ' + pl.nameZh });
+      for (const u of (j.childUniverses || [])) rBtns.push({ key: 'cu:' + Number(u.childUniverseId), label: '🌌 G' + Number(u.universeDepth || 1) + '·' + u.titleZh });
+      document.getElementById('realms').innerHTML = rBtns.map(btn => {
+        const active = btn.sys ? isSys : (!isSys && curR === btn.key);
+        return '<button class="rbtn' + (btn.sys ? ' sys-btn' : '') + (active ? ' active' : '') + '" data-rk="' + esc(btn.key) + '">' + esc(btn.label) + '</button>';
+      }).join('');
+      document.querySelectorAll('#realms .rbtn').forEach(el => {
+        el.onclick = () => window.switchRealm(el.getAttribute('data-rk'));
+      });
+    }
 
     async function poll() {
       try {
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 4000);
-        const r = await fetch('/api/state?realm=' + encodeURIComponent(CUR_REALM), { signal: ctrl.signal });
+        const t = setTimeout(() => ctrl.abort(), 4500);
+        const r = await fetch('/api/state?realm=' + encodeURIComponent(window.CHAOS_STATE.curRealm), { signal: ctrl.signal });
         clearTimeout(t);
         const j = await r.json();
         if (j.ok) {
-          if (lastSeq > 0 && Number(j.latestSeq) > lastSeq) shockwave = 1.0;
+          if (lastSeq > 0 && Number(j.latestSeq) > lastSeq) window.CHAOS_STATE.shockwave = 1.0;
           lastSeq = Number(j.latestSeq || 0);
-          SNAP = j;
+          const topTradeSeq = Number(j.recentTrades?.[0]?.seq || 0);
+          if (lastTradeSeq > 0 && topTradeSeq > lastTradeSeq) window.CHAOS_STATE.tradePulse = 1.0;
+          if (topTradeSeq > 0) lastTradeSeq = topTradeSeq;
+
+          const prevCellCnt = window.CHAOS_STATE.snap?.cells?.length || 0;
+          const prevRealm = window.CHAOS_STATE.snap?.activeRealm || '';
+          window.CHAOS_STATE.snap = j;
+          if (prevCellCnt !== (j.cells?.length || 0) || prevRealm !== j.activeRealm) {
+            window.CHAOS_STATE.dirtyTopology = true;
+          }
+
           const eraZh = (j.cosmicEra && j.cosmicEra.eraNameZh) || '群星主序纪';
           const eraTemp = (j.cosmicEra && j.cosmicEra.cosmicBackgroundTempK) || 273;
           document.getElementById('seqBadge').textContent = 'E' + Number(j.epoch||0) + ' · WAL #' + lastSeq;
@@ -860,21 +1044,15 @@ function renderLiveObservatoryPage(): string {
             '<span class="pill">' + esc(eraZh) + ' · ' + Number(eraTemp) + 'K</span>' +
             '<span class="pill hot">卡尔达肖夫 K' + esc(j.kardashevScale || '0.00') + '</span>' +
             '<span class="pill">恒星光度 ' + esc(j.stellarLuminosityPct || '100.0') + '%</span>' +
-            '<span class="pill' + (lc > 0 ? ' offline' : '') + '">戴森云 ' + Number(j.totalDysonMirrors || 0) + ' · 光锥打击 ' + lc + '</span>' +
-            '<span class="pill">新化合物 ' + Number(j.customMaterialsCount || 0) + ' · 节点 ' + Number(j.connectedPeers || 0) + '</span>';
+            '<span class="pill' + (lc > 0 ? ' offline' : '') + '">戴森镜 ' + Number(j.totalDysonMirrors || 0) + ' · 探针 ' + Number(j.totalProbes || 0) + ' · 光锥 ' + lc + '</span>' +
+            '<span class="pill">新物质 ' + Number(j.customMaterialsCount || 0) + ' · 节点 ' + Number(j.connectedPeers || 0) + '</span>';
 
           const p = j.pulse || {};
           document.getElementById('pulseBox').innerHTML =
             '<b>⚡ 纪元天象 [' + esc(p.event || 'CALM_SOLAR_EQUINOX') + ']</b> ' + esc(p.titleZh || '') +
-            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + ' (鼠标拖拽旋转 / 滚轮缩放星体)</span>';
+            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + ' (左键旋转 / 右键平移 / 滚轮缩放 / 悬停勘探)</span>';
 
-          const rBtns = [{ key: 'mother', label: '🌍 母星 (512格)' }];
-          for (const pl of (j.discoveredPlanets || [])) rBtns.push({ key: 'exo:' + Number(pl.planetIndex), label: '🪐 ' + pl.nameZh });
-          for (const u of (j.childUniverses || [])) rBtns.push({ key: 'cu:' + Number(u.childUniverseId), label: '🌌 G' + Number(u.universeDepth || 1) + '·' + u.titleZh });
-          document.getElementById('realms').innerHTML = rBtns.map(btn =>
-            '<button class="rbtn' + (CUR_REALM === btn.key ? ' active' : '') + '" data-rk="' + esc(btn.key) + '">' + esc(btn.label) + '</button>'
-          ).join('');
-          document.querySelectorAll('#realms .rbtn').forEach(el => { el.onclick = () => window.switchRealm(el.getAttribute('data-rk')); });
+          renderRealmButtons(j);
 
           const bots = j.bots || [];
           document.getElementById('botCnt').textContent = bots.length + ' 活跃文明';
@@ -932,165 +1110,702 @@ function renderLiveObservatoryPage(): string {
     poll();
     setInterval(poll, 2500);
 
-    const canvas = document.getElementById('globe');
-    const ctx = canvas.getContext('2d');
+    // ========================================================================
+    // Instant 0ms 2D Fallback Renderer (auto-pauses the millisecond Three.js WebGL boots!)
+    // ========================================================================
+    (function initFallback2D() {
+      const c2d = document.getElementById('globe2d');
+      const ctx = c2d.getContext('2d');
+      let W = 0, H = 0, R = 0, rotY = 0.4, rotX = 0.22;
+      function resize2d() {
+        W = c2d.parentElement.clientWidth; H = c2d.parentElement.clientHeight;
+        c2d.width = W; c2d.height = H; R = Math.min(W, H) * 0.34;
+      }
+      window.addEventListener('resize', resize2d); resize2d();
+      function draw2d() {
+        if (window.CHAOS_STATE.webglActive) {
+          c2d.style.display = 'none';
+          return;
+        }
+        rotY += 0.004;
+        ctx.clearRect(0, 0, W, H);
+        const snap = window.CHAOS_STATE.snap;
+        if (snap && Array.isArray(snap.cells)) {
+          const cy = Math.cos(rotY), sy = Math.sin(rotY), cx = Math.cos(rotX), sx = Math.sin(rotX);
+          for (const c of snap.cells) {
+            const x1 = c.x * cy + c.z * sy, z1 = -c.x * sy + c.z * cy;
+            const y2 = c.y * cx - z1 * sx, z2 = c.y * sx + z1 * cx;
+            if (z2 < 0) continue;
+            ctx.beginPath();
+            ctx.arc(W / 2 + x1 * R, H / 2 - y2 * R, c.biome === 'DEEP_OCEAN' ? 2.5 : 5.0, 0, Math.PI * 2);
+            ctx.fillStyle = COLORS[c.biome] || '#38bdf8';
+            ctx.fill();
+          }
+        }
+        requestAnimationFrame(draw2d);
+      }
+      requestAnimationFrame(draw2d);
+    })();
+  </script>
+
+  <script type="module">
+    const engineTag = document.getElementById('engineTag');
     const tip = document.getElementById('tip');
-    let W = 0, H = 0, R = 0, rotY = 0.4, rotX = 0.22, zoom = 1.0;
-    let dragging = false, lastMX = 0, lastMY = 0, mouseX = -1, mouseY = -1, orbitPhase = 0;
-    const stars = Array.from({ length: 170 }, () => ({
-      u: Math.random(), v: Math.random(), s: Math.random() * 1.7 + 0.4, p: Math.random() * 6.28
-    }));
+    const orbLabels = document.getElementById('orbLabels');
+    const wrap = document.getElementById('webglWrap');
 
-    function resize() {
-      W = canvas.parentElement.clientWidth; H = canvas.parentElement.clientHeight;
-      canvas.width = W; canvas.height = H; R = Math.min(W, H) * 0.35;
-    }
-    window.addEventListener('resize', resize); resize();
+    const BIOME_HEX = {
+      DEEP_OCEAN: 0x0a2346,
+      VOLCANIC_HIGHLAND: 0xef4444,
+      RIFT_GEOTHERMAL_VALLEY: 0xf97316,
+      SEDIMENTARY_KARST_BASIN: 0xeab308,
+      TEMPERATE_HARDWOOD_FOREST: 0x10b981,
+      ALLUVIAL_CLAY_PLAIN: 0x84cc16,
+      ARID_SALT_FLAT: 0xfde047,
+      SUBPOLAR_TUNDRA: 0xdbeafe
+    };
+    const BIOME_ZH = {
+      DEEP_OCEAN:'深海大洋', VOLCANIC_HIGHLAND:'火山玄武高地', RIFT_GEOTHERMAL_VALLEY:'地热裂谷',
+      SEDIMENTARY_KARST_BASIN:'喀斯特沉积盆地', TEMPERATE_HARDWOOD_FOREST:'温带硬木森林',
+      ALLUVIAL_CLAY_PLAIN:'冲积高岭黏土平原', ARID_SALT_FLAT:'干旱盐滩', SUBPOLAR_TUNDRA:'亚极地苔原'
+    };
 
-    canvas.addEventListener('mousedown', (e) => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; });
-    window.addEventListener('mouseup', () => { dragging = false; });
-    window.addEventListener('mousemove', (e) => {
-      const rect = canvas.getBoundingClientRect();
-      mouseX = e.clientX - rect.left; mouseY = e.clientY - rect.top;
-      if (dragging) {
-        rotY += (e.clientX - lastMX) * 0.006;
-        rotX = Math.max(-1.25, Math.min(1.25, rotX + (e.clientY - lastMY) * 0.006));
-        lastMX = e.clientX; lastMY = e.clientY;
-      }
-    });
-    canvas.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      zoom = Math.max(0.65, Math.min(1.85, zoom - e.deltaY * 0.0008));
-    }, { passive: false });
-
-    function projectCell(c, rad, cy, sy, cx, sx) {
-      const elevBoost = c.biome === 'DEEP_OCEAN' ? 1.0 : 1.0 + Math.max(0, (c.elev || 0)) / 42000;
-      const x0 = c.x * elevBoost, y0 = c.y * elevBoost, z0 = c.z * elevBoost;
-      const x1 = x0 * cy + z0 * sy;
-      const z1 = -x0 * sy + z0 * cy;
-      const y2 = y0 * cx - z1 * sx;
-      const z2 = y0 * sx + z1 * cx;
-      return { c, sx: W / 2 + x1 * rad, sy: H / 2 - y2 * rad, z: z2, nx: x1, ny: y2 };
-    }
-
-    function draw(ts) {
-      if (!dragging) rotY += 0.0028;
-      orbitPhase += 0.014;
-      ctx.clearRect(0, 0, W, H);
-
-      // 1. Deep-space starfield
-      for (const st of stars) {
-        const tw = 0.35 + 0.65 * Math.abs(Math.sin((ts || 0) * 0.0015 + st.p));
-        ctx.fillStyle = 'rgba(226,232,240,' + tw.toFixed(2) + ')';
-        ctx.fillRect(st.u * W, st.v * H, st.s, st.s);
+    async function bootThreeCosmos() {
+      let THREE, OrbitControls, EffectComposer, RenderPass, UnrealBloomPass;
+      try {
+        [THREE, { OrbitControls }, { EffectComposer }, { RenderPass }, { UnrealBloomPass }] = await Promise.all([
+          import('three'),
+          import('three/addons/controls/OrbitControls.js'),
+          import('three/addons/postprocessing/EffectComposer.js'),
+          import('three/addons/postprocessing/RenderPass.js'),
+          import('three/addons/postprocessing/UnrealBloomPass.js')
+        ]);
+      } catch {
+        // Automatic Secondary CDN Fallback (esm.sh)
+        const base = 'https://esm.sh/three@0.170.0';
+        [THREE, { OrbitControls }, { EffectComposer }, { RenderPass }, { UnrealBloomPass }] = await Promise.all([
+          import(base),
+          import(base + '/examples/jsm/controls/OrbitControls.js'),
+          import(base + '/examples/jsm/postprocessing/EffectComposer.js'),
+          import(base + '/examples/jsm/postprocessing/RenderPass.js'),
+          import(base + '/examples/jsm/postprocessing/UnrealBloomPass.js')
+        ]);
       }
 
-      const rad = R * zoom;
-      const pulseEv = SNAP?.pulse?.event || '';
-      const auraCol = pulseEv.includes('WINTER') ? '56,189,248'
-        : (pulseEv.includes('UPWELLING') || pulseEv.includes('FLARE') || pulseEv.includes('METEOR')) ? '249,115,22'
-        : '34,211,238';
+      const W0 = wrap.clientWidth || window.innerWidth - 465;
+      const H0 = wrap.clientHeight || window.innerHeight;
+      const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(W0, H0);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.15;
+      wrap.appendChild(renderer.domElement);
 
-      // 2. Atmospheric plasma halo
-      const grad = ctx.createRadialGradient(W/2, H/2, rad * 0.82, W/2, H/2, rad * 1.26);
-      grad.addColorStop(0, 'rgba(9,22,48,0.95)');
-      grad.addColorStop(0.75, 'rgba(' + auraCol + ',0.22)');
-      grad.addColorStop(1, 'rgba(' + auraCol + ',0)');
-      ctx.beginPath(); ctx.arc(W/2, H/2, rad * 1.26, 0, Math.PI * 2); ctx.fillStyle = grad; ctx.fill();
+      window.CHAOS_STATE.webglActive = true;
+      engineTag.textContent = '引擎: Three.js WebGL2 + UnrealBloom';
 
-      // Core ocean sphere
-      const coreG = ctx.createRadialGradient(W/2 - rad*0.28, H/2 - rad*0.28, rad*0.1, W/2, H/2, rad);
-      coreG.addColorStop(0, '#102a52'); coreG.addColorStop(1, '#040b1a');
-      ctx.beginPath(); ctx.arc(W/2, H/2, rad, 0, Math.PI * 2); ctx.fillStyle = coreG; ctx.fill();
+      const scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x020510, 0.0045);
+      const camera = new THREE.PerspectiveCamera(44, W0 / H0, 0.1, 600);
+      camera.position.set(0, 3.6, 12.2);
 
-      // 3. 3D Geodesic Mesh & Biome Nodes
-      let hovered = null;
-      if (SNAP && SNAP.cells) {
-        const cy = Math.cos(rotY), sy = Math.sin(rotY), cx = Math.cos(rotX), sx = Math.sin(rotX);
-        const byId = new Map();
-        const pts = SNAP.cells.map(c => {
-          const p = projectCell(c, rad, cy, sy, cx, sx);
-          byId.set(c.id, p);
-          return p;
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.055;
+      controls.minDistance = 5.4;
+      controls.maxDistance = 85;
+      controls.rotateSpeed = 0.72;
+
+      const composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(scene, camera));
+      const bloomPass = new UnrealBloomPass(new THREE.Vector2(W0, H0), 0.78, 0.42, 0.34);
+      composer.addPass(bloomPass);
+
+      let useBloom = true, autoSpin = true;
+      const btnBloom = document.getElementById('btnBloom');
+      const btnAutoSpin = document.getElementById('btnAutoSpin');
+      const btnViewMode = document.getElementById('btnViewMode');
+      btnBloom.onclick = () => {
+        useBloom = !useBloom;
+        btnBloom.classList.toggle('on', useBloom);
+        btnBloom.textContent = '✨ Neon Bloom 辉光: ' + (useBloom ? 'ON' : 'OFF');
+      };
+      btnAutoSpin.onclick = () => {
+        autoSpin = !autoSpin;
+        btnAutoSpin.classList.toggle('on', autoSpin);
+        btnAutoSpin.textContent = '🔄 星体自转: ' + (autoSpin ? 'ON' : 'OFF');
+      };
+      btnViewMode.onclick = () => {
+        window.CHAOS_STATE.viewMode = window.CHAOS_STATE.viewMode === 'PLANET' ? 'SYSTEM' : 'PLANET';
+        if (window.CHAOS_STATE.viewMode === 'SYSTEM') {
+          flyCameraTo(new THREE.Vector3(0, 18, 36), new THREE.Vector3(0, 0, 0));
+        } else {
+          flyCameraTo(new THREE.Vector3(0, 3.6, 12.2), new THREE.Vector3(0, 0, 0));
+        }
+      };
+
+      // Smooth Camera Fly-To Transition
+      let camAnim = null;
+      function flyCameraTo(targetPos, lookAtPos) {
+        camAnim = {
+          fromPos: camera.position.clone(),
+          toPos: targetPos.clone(),
+          fromTarget: controls.target.clone(),
+          toTarget: lookAtPos.clone(),
+          t: 0
+        };
+      }
+
+      // 1. Deep-Space 3D Starfield + Nebula Dust (2,800 Stars)
+      const starCnt = 2800;
+      const starPos = new Float32Array(starCnt * 3);
+      const starCol = new Float32Array(starCnt * 3);
+      const palette = [new THREE.Color(0x93c5fd), new THREE.Color(0xfef08a), new THREE.Color(0xe2e8f0), new THREE.Color(0xc4b5fd)];
+      for (let i = 0; i < starCnt; i++) {
+        const r = 75 + Math.random() * 180;
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.acos(2 * Math.random() - 1);
+        starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+        starPos[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
+        starPos[i * 3 + 2] = r * Math.cos(phi);
+        const c = palette[i % palette.length];
+        starCol[i * 3] = c.r; starCol[i * 3 + 1] = c.g; starCol[i * 3 + 2] = c.b;
+      }
+      const starGeo = new THREE.BufferGeometry();
+      starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+      starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
+      const starField = new THREE.Points(starGeo, new THREE.PointsMaterial({ size: 0.42, vertexColors: true, transparent: true, opacity: 0.88 }));
+      scene.add(starField);
+
+      // Lighting
+      const sunLight = new THREE.DirectionalLight(0xfff4d6, 2.5);
+      sunLight.position.set(18, 10, 16);
+      scene.add(sunLight);
+      scene.add(new THREE.HemisphereLight(0x38bdf8, 0x090d1e, 0.85));
+
+      // ======================================================================
+      // GROUP A: PLANETARY CLOSE-UP TACTICAL 3D GLOBE
+      // ======================================================================
+      const planetGroup = new THREE.Group();
+      scene.add(planetGroup);
+
+      const PLANET_R = 4.0;
+      // Specular Ocean Sphere
+      const oceanGeo = new THREE.SphereGeometry(PLANET_R * 0.992, 64, 64);
+      const oceanMat = new THREE.MeshPhysicalMaterial({
+        color: 0x071d3d, emissive: 0x030c1f, roughness: 0.22, metalness: 0.18,
+        clearcoat: 0.9, clearcoatRoughness: 0.15, transparent: true, opacity: 0.97
+      });
+      const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
+      planetGroup.add(oceanMesh);
+
+      // Subtle Geodesic Tectonic Wireframe Overlay
+      const wireSphere = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(PLANET_R * 1.001, 3),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true, transparent: true, opacity: 0.08 })
+      );
+      planetGroup.add(wireSphere);
+
+      // Rayleigh Fresnel Atmospheric Limb Halo (GLSL ShaderMaterial — single-line safe!)
+      const atmoMat = new THREE.ShaderMaterial({
+        uniforms: { glowColor: { value: new THREE.Color(0x22d3ee) }, intensity: { value: 1.15 } },
+        vertexShader: 'varying vec3 vNormal; varying vec3 vWorldPos; void main(){ vNormal = normalize(normalMatrix * normal); vec4 wp = modelMatrix * vec4(position,1.0); vWorldPos = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }',
+        fragmentShader: 'uniform vec3 glowColor; uniform float intensity; varying vec3 vNormal; varying vec3 vWorldPos; void main(){ vec3 viewDir = normalize(cameraPosition - vWorldPos); float fres = pow(1.0 - abs(dot(vNormal, viewDir)), 3.2); gl_FragColor = vec4(glowColor * fres * intensity, fres * 0.78); }',
+        side: THREE.BackSide,
+        blending: THREE.AdditiveBlending,
+        transparent: true,
+        depthWrite: false
+      });
+      const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(PLANET_R * 1.15, 64, 64), atmoMat);
+      planetGroup.add(atmoMesh);
+
+      // Dynamic Hex Tile InstancedMesh + Mining Laser Beacons Group
+      let hexInstanced = null;
+      let cellMetaList = [];
+      const miningBeaconsGroup = new THREE.Group();
+      planetGroup.add(miningBeaconsGroup);
+
+      // Block-Commit Equatorial Shockwave Torus
+      const shockGeo = new THREE.RingGeometry(PLANET_R * 1.05, PLANET_R * 1.14, 72);
+      const shockMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, side: THREE.DoubleSide, transparent: true, opacity: 0, blending: THREE.AdditiveBlending });
+      const shockMesh = new THREE.Mesh(shockGeo, shockMat);
+      shockMesh.rotation.x = Math.PI * 0.42;
+      scene.add(shockMesh);
+
+      // Trade Settlement Golden Orbital Ring Pulse
+      const tradeRing = new THREE.Mesh(
+        new THREE.TorusGeometry(PLANET_R * 1.32, 0.035, 12, 96),
+        new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0, blending: THREE.AdditiveBlending })
+      );
+      tradeRing.rotation.x = Math.PI * 0.35;
+      tradeRing.rotation.y = 0.4;
+      scene.add(tradeRing);
+
+      // Orbital Civilization Command Stations + Von Neumann Probe Swarm
+      const stationGroup = new THREE.Group();
+      scene.add(stationGroup);
+      const stationNodes = [];
+      const MAX_STATIONS = 16;
+      const stOctGeo = new THREE.OctahedronGeometry(0.16, 0);
+      const stRingGeo = new THREE.TorusGeometry(0.28, 0.022, 8, 28);
+      for (let i = 0; i < MAX_STATIONS; i++) {
+        const g = new THREE.Group();
+        const core = new THREE.Mesh(stOctGeo, new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x22d3ee, emissiveIntensity: 1.4, metalness: 0.6, roughness: 0.2 }));
+        const ring = new THREE.Mesh(stRingGeo, new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.85 }));
+        ring.rotation.x = Math.PI / 2;
+        g.add(core); g.add(ring);
+        g.visible = false;
+        stationGroup.add(g);
+        stationNodes.push({ group: g, core, ring, bot: null, orbitR: PLANET_R * 1.26 + (i % 3) * 0.32, incl: (i * 0.42) - 0.6, phase: (i * Math.PI * 2) / 7 });
+      }
+
+      // Von Neumann Probe Swarm (up to 96 glowing micro-drones)
+      const MAX_PROBES = 96;
+      const probeMesh = new THREE.InstancedMesh(
+        new THREE.TetrahedronGeometry(0.055, 0),
+        new THREE.MeshBasicMaterial({ color: 0x34d399 }),
+        MAX_PROBES
+      );
+      probeMesh.count = 0;
+      scene.add(probeMesh);
+
+      const upVec = new THREE.Vector3(0, 1, 0);
+      const dummy = new THREE.Object3D();
+      const tmpColor = new THREE.Color();
+
+      function rebuildPlanetCells(cells) {
+        if (!Array.isArray(cells) || cells.length === 0) return;
+        if (hexInstanced) {
+          planetGroup.remove(hexInstanced);
+          hexInstanced.geometry.dispose();
+          hexInstanced.material.dispose();
+          hexInstanced = null;
+        }
+        while (miningBeaconsGroup.children.length > 0) {
+          const ch = miningBeaconsGroup.children.pop();
+          miningBeaconsGroup.remove(ch);
+        }
+
+        const is128 = cells.length <= 160;
+        const tileRadius = is128 ? 0.56 : 0.305;
+        const hexGeo = new THREE.CylinderGeometry(tileRadius * 0.92, tileRadius, 1.0, 6, 1, false);
+        const hexMat = new THREE.MeshStandardMaterial({ roughness: 0.48, metalness: 0.16, flatShading: true });
+        hexInstanced = new THREE.InstancedMesh(hexGeo, hexMat, cells.length);
+        cellMetaList = cells;
+
+        const beaconGeo = new THREE.CylinderGeometry(0.025, 0.07, 1.0, 6);
+        const beaconMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending });
+        const haloRingGeo = new THREE.RingGeometry(0.11, 0.21, 18);
+        const haloRingMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+
+        for (let i = 0; i < cells.length; i++) {
+          const c = cells[i];
+          const isOcean = c.biome === 'DEEP_OCEAN';
+          const elevNorm = isOcean ? 0.03 : Math.max(0.10, Math.min(0.85, 0.12 + Math.max(0, c.elev || 0) / 4800));
+          const nVec = new THREE.Vector3(c.x, c.y, c.z).normalize();
+
+          dummy.position.copy(nVec).multiplyScalar(PLANET_R + elevNorm * 0.5 - (isOcean ? 0.04 : 0));
+          dummy.quaternion.setFromUnitVectors(upVec, nVec);
+          dummy.scale.set(isOcean ? 0.86 : 1.0, elevNorm, isOcean ? 0.86 : 1.0);
+          dummy.updateMatrix();
+          hexInstanced.setMatrixAt(i, dummy.matrix);
+
+          tmpColor.setHex(BIOME_HEX[c.biome] || 0x38bdf8);
+          if (!isOcean && (c.elev || 0) > 2200 && c.biome === 'VOLCANIC_HIGHLAND') {
+            tmpColor.lerp(new THREE.Color(0xffedd5), 0.28);
+          }
+          if (isOcean) tmpColor.multiplyScalar(0.65);
+          hexInstanced.setColorAt(i, tmpColor);
+
+          // Public On-Chain Mined Crater Laser Column!
+          if ((c.minedKg || 0) > 0) {
+            const colH = Math.min(1.45, 0.35 + Math.log10(1 + c.minedKg) * 0.42);
+            const beam = new THREE.Mesh(beaconGeo, beaconMat);
+            beam.position.copy(nVec).multiplyScalar(PLANET_R + elevNorm + colH * 0.45);
+            beam.quaternion.setFromUnitVectors(upVec, nVec);
+            beam.scale.set(1, colH, 1);
+            miningBeaconsGroup.add(beam);
+
+            const ring = new THREE.Mesh(haloRingGeo, haloRingMat);
+            ring.position.copy(nVec).multiplyScalar(PLANET_R + elevNorm + 0.03);
+            ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), nVec);
+            miningBeaconsGroup.add(ring);
+          }
+        }
+        hexInstanced.instanceMatrix.needsUpdate = true;
+        if (hexInstanced.instanceColor) hexInstanced.instanceColor.needsUpdate = true;
+        planetGroup.add(hexInstanced);
+        window.CHAOS_STATE.dirtyTopology = false;
+      }
+
+      // ======================================================================
+      // GROUP B: STAR SYSTEM MULTI-PLANET PANORAMA + DYSON SWARM + BLACK HOLE
+      // ======================================================================
+      const systemGroup = new THREE.Group();
+      systemGroup.visible = false;
+      scene.add(systemGroup);
+
+      const hostStarMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(2.35, 48, 48),
+        new THREE.MeshBasicMaterial({ color: 0xfff0b3 })
+      );
+      systemGroup.add(hostStarMesh);
+
+      const starCorona = new THREE.Mesh(
+        new THREE.SphereGeometry(3.05, 48, 48),
+        new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending })
+      );
+      systemGroup.add(starCorona);
+
+      // Black Hole Era Accretion Disk (shown when stellarLuminosity == 0 / BLACK_HOLE_ERA!)
+      const accretionDisk = new THREE.Mesh(
+        new THREE.RingGeometry(2.7, 5.4, 80),
+        new THREE.MeshBasicMaterial({ color: 0xa855f7, side: THREE.DoubleSide, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending })
+      );
+      accretionDisk.rotation.x = Math.PI * 0.38;
+      accretionDisk.visible = false;
+      systemGroup.add(accretionDisk);
+
+      // Dyson Swarm Orbital Mirror Array around Host Star
+      const MAX_DYSON = 160;
+      const dysonInstanced = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(0.28, 0.28, 0.04),
+        new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
+        MAX_DYSON
+      );
+      dysonInstanced.count = 0;
+      systemGroup.add(dysonInstanced);
+
+      // Orbiting Planet Nodes in System View
+      const sysPlanetsGroup = new THREE.Group();
+      systemGroup.add(sysPlanetsGroup);
+      let sysPlanetEntries = [];
+      let lastSysPlanetSig = '';
+
+      function syncSystemPlanets(snap) {
+        if (!snap) return;
+        const exos = snap.discoveredPlanets || [];
+        const cus = snap.childUniverses || [];
+        const sig = 'm:' + exos.map(e => e.planetIndex + e.archetype).join(',') + '|c:' + cus.length;
+        if (sig === lastSysPlanetSig) return;
+        lastSysPlanetSig = sig;
+
+        while (sysPlanetsGroup.children.length > 0) {
+          sysPlanetsGroup.remove(sysPlanetsGroup.children[0]);
+        }
+        sysPlanetEntries = [];
+
+        const list = [
+          { realmKey: 'mother', label: '🌍 原初母星', rOrbit: 7.2, size: 0.85, col: 0x10b981, speed: 0.22 }
+        ];
+        exos.forEach((ex, idx) => {
+          const col = ex.archetype === 'TERRAN_GARDEN' ? 0x22d3ee
+            : ex.archetype === 'CRYO_VOLATILE_MOON' ? 0xc4b5fd
+            : 0xef4444;
+          list.push({
+            realmKey: 'exo:' + ex.planetIndex,
+            label: '🪐 ' + ex.nameZh,
+            rOrbit: 11.2 + idx * 3.8,
+            size: 0.66,
+            col,
+            speed: 0.15 / (1 + idx * 0.28)
+          });
+        });
+        cus.forEach((cu, idx) => {
+          list.push({
+            realmKey: 'cu:' + cu.childUniverseId,
+            label: '🌌 子宇宙#' + cu.childUniverseId,
+            rOrbit: 24.0 + idx * 3.5,
+            size: 0.72,
+            col: 0xd946ef,
+            speed: 0.09
+          });
         });
 
-        // Geodesic lattice lines on visible hemisphere
-        ctx.lineWidth = 0.75;
-        for (const p of pts) {
-          if (p.z < 0.02 || !Array.isArray(p.c.n)) continue;
-          for (const nbId of p.c.n) {
-            if (nbId <= p.c.id) continue;
-            const q = byId.get(nbId);
-            if (!q || q.z < 0.02) continue;
-            const landEdge = p.c.biome !== 'DEEP_OCEAN' && q.c.biome !== 'DEEP_OCEAN';
-            ctx.strokeStyle = landEdge ? 'rgba(56,189,248,0.24)' : 'rgba(30,64,115,0.14)';
-            ctx.beginPath(); ctx.moveTo(p.sx, p.sy); ctx.lineTo(q.sx, q.sy); ctx.stroke();
-          }
+        for (const item of list) {
+          const track = new THREE.Mesh(
+            new THREE.RingGeometry(item.rOrbit - 0.03, item.rOrbit + 0.03, 96),
+            new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.18 })
+          );
+          track.rotation.x = Math.PI / 2;
+          sysPlanetsGroup.add(track);
+
+          const pMesh = new THREE.Mesh(
+            new THREE.SphereGeometry(item.size, 32, 32),
+            new THREE.MeshStandardMaterial({ color: item.col, emissive: item.col, emissiveIntensity: 0.35, roughness: 0.35 })
+          );
+          pMesh.userData = { realmKey: item.realmKey, label: item.label };
+          sysPlanetsGroup.add(pMesh);
+          sysPlanetEntries.push({ ...item, mesh: pMesh, phase: Math.random() * Math.PI * 2 });
         }
-
-        pts.sort((a, b) => a.z - b.z);
-        for (const p of pts) {
-          if (p.z < -0.08) continue;
-          const isOcean = p.c.biome === 'DEEP_OCEAN';
-          const light = Math.max(0.22, Math.min(1.0, 0.52 + p.z * 0.48 - p.nx * 0.18 + p.ny * 0.18));
-          const nodeR = (isOcean ? 3.4 : 6.2) * zoom * (0.82 + p.z * 0.25);
-          ctx.beginPath(); ctx.arc(p.sx, p.sy, Math.max(1.8, nodeR), 0, Math.PI * 2);
-          ctx.fillStyle = COLORS[p.c.biome] || '#38bdf8';
-          ctx.globalAlpha = isOcean ? light * 0.55 : light;
-          ctx.fill();
-          if (!isOcean && p.z > 0.35) {
-            ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-            ctx.lineWidth = 0.7;
-            ctx.stroke();
-          }
-          if (mouseX >= 0 && Math.hypot(mouseX - p.sx, mouseY - p.sy) <= nodeR + 4 && p.z > 0) {
-            hovered = p;
-          }
-        }
-        ctx.globalAlpha = 1;
       }
 
-      // 4. Orbital Ring & Dyson / Active Civilization Satellites
-      const satCount = Math.min(24, Math.max(3, (SNAP?.bots?.length || 3) + (SNAP?.totalDysonMirrors || 0)));
-      ctx.save();
-      ctx.translate(W/2, H/2);
-      ctx.rotate(-0.32);
-      ctx.strokeStyle = 'rgba(34,211,238,0.22)';
-      ctx.lineWidth = 1.1;
-      ctx.beginPath(); ctx.ellipse(0, 0, rad * 1.22, rad * 0.36, 0, 0, Math.PI * 2); ctx.stroke();
-      for (let i = 0; i < satCount; i++) {
-        const ang = orbitPhase + (i * Math.PI * 2) / satCount;
-        const ox = Math.cos(ang) * rad * 1.22;
-        const oy = Math.sin(ang) * rad * 0.36;
-        ctx.beginPath(); ctx.arc(ox, oy, i < (SNAP?.bots?.length || 0) ? 3.2 : 2.0, 0, Math.PI * 2);
-        ctx.fillStyle = i === 0 ? '#facc15' : '#22d3ee';
-        ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 10;
-        ctx.fill();
-      }
-      ctx.restore();
+      // Raycasting for Hex Hover Tooltip & System Planet Click-to-Fly
+      const raycaster = new THREE.Raycaster();
+      const pointer = new THREE.Vector2(-9, -9);
+      let pointerPx = { x: 0, y: 0 };
 
-      // 5. Block Commit Shockwave Ripple
-      if (shockwave > 0.01) {
-        ctx.beginPath();
-        ctx.arc(W/2, H/2, rad * (1.0 + (1 - shockwave) * 0.45), 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(34,211,238,' + shockwave.toFixed(2) + ')';
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-        shockwave *= 0.93;
-      }
-
-      if (hovered) {
-        tip.style.display = 'block';
-        tip.style.left = (hovered.sx + 14) + 'px';
-        tip.style.top = (hovered.sy - 14) + 'px';
-        tip.innerHTML = '<b>Hex #' + hovered.c.id + '</b> · ' + esc(hovered.c.biome) + '<br/><span class="mono">海拔 ' + Number(hovered.c.elev || 0) + 'm · 大陆 #' + Number(hovered.c.cont ?? -1) + '</span>';
-      } else {
+      renderer.domElement.addEventListener('mousemove', (e) => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointerPx.x = e.clientX - rect.left;
+        pointerPx.y = e.clientY - rect.top;
+        pointer.x = (pointerPx.x / rect.width) * 2 - 1;
+        pointer.y = -(pointerPx.y / rect.height) * 2 + 1;
+      });
+      renderer.domElement.addEventListener('mouseleave', () => {
+        pointer.set(-9, -9);
         tip.style.display = 'none';
+      });
+      renderer.domElement.addEventListener('click', () => {
+        if (window.CHAOS_STATE.viewMode === 'SYSTEM' && sysPlanetEntries.length > 0) {
+          raycaster.setFromCamera(pointer, camera);
+          const hits = raycaster.intersectObjects(sysPlanetEntries.map(e => e.mesh));
+          if (hits.length > 0 && hits[0].object.userData?.realmKey) {
+            window.switchRealm(hits[0].object.userData.realmKey);
+            flyCameraTo(new THREE.Vector3(0, 3.6, 12.2), new THREE.Vector3(0, 0, 0));
+          }
+        }
+      });
+
+      window.addEventListener('resize', () => {
+        const w = wrap.clientWidth || window.innerWidth - 465;
+        const h = wrap.clientHeight || window.innerHeight;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        composer.setSize(w, h);
+      });
+
+      // Reusable 3D->2D Label Pool
+      const labelEls = [];
+      function ensureLabelCount(n) {
+        while (labelEls.length < n) {
+          const d = document.createElement('div');
+          d.className = 'orb-tag';
+          orbLabels.appendChild(d);
+          labelEls.push(d);
+        }
+        for (let i = n; i < labelEls.length; i++) labelEls[i].style.display = 'none';
       }
 
-      requestAnimationFrame(draw);
+      const projVec = new THREE.Vector3();
+      const clock = new THREE.Clock();
+
+      function animate() {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, clock.getDelta());
+        const elapsed = clock.elapsedTime;
+        const st = window.CHAOS_STATE;
+        const snap = st.snap;
+
+        if (camAnim) {
+          camAnim.t = Math.min(1, camAnim.t + dt * 1.8);
+          const k = 1 - Math.pow(1 - camAnim.t, 3);
+          camera.position.lerpVectors(camAnim.fromPos, camAnim.toPos, k);
+          controls.target.lerpVectors(camAnim.fromTarget, camAnim.toTarget, k);
+          if (camAnim.t >= 1) camAnim = null;
+        }
+        controls.update();
+        starField.rotation.y += dt * 0.012;
+
+        const isSystem = st.viewMode === 'SYSTEM';
+        planetGroup.visible = !isSystem;
+        stationGroup.visible = !isSystem;
+        probeMesh.visible = !isSystem;
+        shockMesh.visible = !isSystem;
+        tradeRing.visible = !isSystem;
+        systemGroup.visible = isSystem;
+
+        if (snap && st.dirtyTopology && !isSystem) {
+          rebuildPlanetCells(snap.cells);
+        }
+        if (snap && isSystem) {
+          syncSystemPlanets(snap);
+        }
+
+        // Dynamic Atmospheric Color from Geological/Stellar Pulse
+        const ev = snap?.pulse?.event || '';
+        if (ev.includes('WINTER')) atmoMat.uniforms.glowColor.value.setHex(0x60a5fa);
+        else if (ev.includes('FLARE') || ev.includes('UPWELLING') || ev.includes('METEOR')) atmoMat.uniforms.glowColor.value.setHex(0xf97316);
+        else atmoMat.uniforms.glowColor.value.setHex(0x22d3ee);
+
+        const W = renderer.domElement.clientWidth;
+        const H = renderer.domElement.clientHeight;
+
+        if (!isSystem) {
+          if (autoSpin) planetGroup.rotation.y += dt * 0.095;
+
+          // Update Orbital Civilization Stations for active realm
+          const curRealmTag = st.curRealm.startsWith('exo:')
+            ? '🪐外星#' + st.curRealm.slice(4)
+            : st.curRealm.startsWith('cu:')
+              ? '🌌子宇宙#' + st.curRealm.slice(3)
+              : '🌍母星';
+          const realmBots = (snap?.bots || []).filter(b => (b.realm || '🌍母星') === curRealmTag).slice(0, MAX_STATIONS);
+          ensureLabelCount(realmBots.length);
+
+          for (let i = 0; i < MAX_STATIONS; i++) {
+            const node = stationNodes[i];
+            if (i < realmBots.length) {
+              const b = realmBots[i];
+              node.group.visible = true;
+              const ang = elapsed * (0.36 + (i % 3) * 0.08) + node.phase;
+              const x = Math.cos(ang) * node.orbitR;
+              const z = Math.sin(ang) * node.orbitR;
+              const y = Math.sin(ang) * Math.sin(node.incl) * node.orbitR * 0.45;
+              node.group.position.set(x, y, z);
+              node.core.rotation.y += dt * 1.8;
+              node.ring.rotation.z += dt * 1.2;
+              const isTop = b.id === snap?.bots?.[0]?.id;
+              node.core.material.color.setHex(isTop ? 0xfacc15 : 0x22d3ee);
+              node.core.material.emissive.setHex(isTop ? 0xfacc15 : 0x22d3ee);
+
+              projVec.set(x, y + 0.24, z).project(camera);
+              const lbl = labelEls[i];
+              if (projVec.z < 1.0) {
+                lbl.style.display = 'block';
+                lbl.className = 'orb-tag' + (isTop ? ' leader' : '');
+                lbl.style.left = ((projVec.x * 0.5 + 0.5) * W) + 'px';
+                lbl.style.top = ((-projVec.y * 0.5 + 0.5) * H) + 'px';
+                lbl.textContent = (isTop ? '👑 ' : '🛰️ ') + b.handle + ' · ' + Number(b.energyKJ || 0).toLocaleString() + 'kJ';
+              } else {
+                lbl.style.display = 'none';
+              }
+            } else {
+              node.group.visible = false;
+            }
+          }
+
+          // Update Von Neumann Self-Replicating Probe Swarm
+          const pCnt = Math.min(MAX_PROBES, Math.max(0, Number(snap?.totalProbes || 0)));
+          probeMesh.count = pCnt;
+          for (let i = 0; i < pCnt; i++) {
+            const pAng = elapsed * (0.85 + (i % 5) * 0.14) + i * 0.65;
+            const pr = PLANET_R * (1.14 + (i % 4) * 0.06);
+            const inc = (i * 0.77) % Math.PI;
+            dummy.position.set(
+              Math.cos(pAng) * pr * Math.cos(inc * 0.35),
+              Math.sin(pAng) * pr * Math.sin(inc),
+              Math.sin(pAng) * pr * Math.cos(inc * 0.35)
+            );
+            dummy.rotation.set(pAng, pAng * 1.3, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            probeMesh.setMatrixAt(i, dummy.matrix);
+          }
+          if (pCnt > 0) probeMesh.instanceMatrix.needsUpdate = true;
+
+          // Shockwave & Trade Ring VFX
+          if (st.shockwave > 0.01) {
+            const s = 1 + (1 - st.shockwave) * 0.65;
+            shockMesh.scale.set(s, s, 1);
+            shockMat.opacity = st.shockwave * 0.75;
+            st.shockwave *= 0.93;
+          } else {
+            shockMat.opacity = 0;
+          }
+          if (st.tradePulse > 0.01) {
+            tradeRing.material.opacity = st.tradePulse * 0.9;
+            tradeRing.rotation.z += dt * 2.5;
+            st.tradePulse *= 0.96;
+          } else {
+            tradeRing.material.opacity = 0;
+          }
+
+          // Raycast 3D Hex Tile Tooltip
+          if (hexInstanced && pointer.x >= -1 && pointer.x <= 1) {
+            raycaster.setFromCamera(pointer, camera);
+            const hits = raycaster.intersectObject(hexInstanced);
+            if (hits.length > 0 && hits[0].instanceId !== undefined) {
+              const c = cellMetaList[hits[0].instanceId];
+              if (c) {
+                tip.style.display = 'block';
+                tip.style.left = (pointerPx.x + 15) + 'px';
+                tip.style.top = (pointerPx.y - 15) + 'px';
+                tip.innerHTML =
+                  '<b>Hex #' + c.id + '</b> · ' + (BIOME_ZH[c.biome] || c.biome) +
+                  '<br/><span class="mono">海拔 ' + Number(c.elev || 0) + 'm · 大陆 #' + Number(c.cont ?? -1) +
+                  ((c.minedKg || 0) > 0 ? '<br/><span style="color:#67e8f9">⛏️ 链上累计开采: ' + c.minedKg + ' kg</span>' : '') +
+                  '</span>';
+              }
+            } else {
+              tip.style.display = 'none';
+            }
+          }
+        } else {
+          // STAR SYSTEM PANORAMA ANIMATION
+          tip.style.display = 'none';
+          const lum = Number(snap?.stellarLuminosityPct ?? 100);
+          const eraCode = snap?.cosmicEra?.era || 'STELLIFEROUS_ERA';
+          const isBlackHole = lum <= 0.1 || eraCode === 'BLACK_HOLE_ERA' || eraCode === 'DARK_ERA';
+          accretionDisk.visible = isBlackHole;
+          if (isBlackHole) {
+            hostStarMesh.material.color.setHex(0x030308);
+            starCorona.material.color.setHex(0x9333ea);
+            starCorona.material.opacity = 0.35;
+            accretionDisk.rotation.z += dt * 1.4;
+          } else if (eraCode === 'DEGENERATE_ERA' || lum < 15) {
+            hostStarMesh.material.color.setHex(0xf87171);
+            starCorona.material.color.setHex(0xdc2626);
+            starCorona.material.opacity = 0.22;
+          } else {
+            hostStarMesh.material.color.setHex(0xfff0b3);
+            starCorona.material.color.setHex(0xf97316);
+            starCorona.material.opacity = 0.28 + Math.sin(elapsed * 2.4) * 0.05;
+          }
+
+          // Dyson Swarm Mirrors around Host Star
+          const dCnt = Math.min(MAX_DYSON, Math.max(0, Number(snap?.totalDysonMirrors || 0) * 12));
+          dysonInstanced.count = dCnt;
+          for (let i = 0; i < dCnt; i++) {
+            const dAng = elapsed * 0.45 + (i * Math.PI * 2) / Math.max(1, dCnt);
+            const dr = 3.8 + (i % 3) * 0.35;
+            const tilt = ((i % 5) - 2) * 0.28;
+            dummy.position.set(Math.cos(dAng) * dr, Math.sin(dAng) * dr * Math.sin(tilt), Math.sin(dAng) * dr * Math.cos(tilt));
+            dummy.lookAt(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            dysonInstanced.setMatrixAt(i, dummy.matrix);
+          }
+          if (dCnt > 0) dysonInstanced.instanceMatrix.needsUpdate = true;
+
+          // Orbiting Planets + Clickable Labels
+          ensureLabelCount(sysPlanetEntries.length);
+          sysPlanetEntries.forEach((p, idx) => {
+            const ang = elapsed * p.speed + p.phase;
+            const px = Math.cos(ang) * p.rOrbit;
+            const pz = Math.sin(ang) * p.rOrbit;
+            p.mesh.position.set(px, 0, pz);
+            p.mesh.rotation.y += dt * 0.6;
+
+            projVec.set(px, p.size + 0.45, pz).project(camera);
+            const lbl = labelEls[idx];
+            if (projVec.z < 1.0) {
+              lbl.style.display = 'block';
+              lbl.className = 'orb-tag planet-lbl';
+              lbl.style.left = ((projVec.x * 0.5 + 0.5) * W) + 'px';
+              lbl.style.top = ((-projVec.y * 0.5 + 0.5) * H) + 'px';
+              lbl.textContent = p.label + ' (点击抵近)';
+              lbl.onclick = () => {
+                window.switchRealm(p.realmKey);
+                flyCameraTo(new THREE.Vector3(0, 3.6, 12.2), new THREE.Vector3(0, 0, 0));
+              };
+            } else {
+              lbl.style.display = 'none';
+            }
+          });
+        }
+
+        if (useBloom) composer.render();
+        else renderer.render(scene, camera);
+      }
+      animate();
     }
-    requestAnimationFrame(draw);
+
+    bootThreeCosmos().catch((err) => {
+      console.warn('[CHAOS-3D] Fallback to built-in 2D Holo-Globe:', err);
+      engineTag.textContent = '引擎: 内置 2D 全息降级模式';
+    });
   </script>
 </body>
 </html>`;

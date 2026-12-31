@@ -48,6 +48,10 @@ export interface PlayerClientConfig {
   primaryHubWsUrl: string;
   /** Optional public WS URL advertised by this player node if they port-forward their local Peer Hub! */
   publicPeerWsUrl: string;
+  /** Bind address for the player's built-in 3D Observatory & WS Relay Hub (default '127.0.0.1'; set '0.0.0.0' for bare-IP cloud relay) */
+  localHubBindHost: string;
+  /** Listen port for the player's built-in 3D Observatory & WS Relay Hub (default 19780; auto-increments on EADDRINUSE) */
+  localHubPort: number;
   nostrFallbackRelays: string[];
   stateDataDir: string;
   llmBaseUrl: string;
@@ -243,6 +247,11 @@ export function loadPlayerClientConfig(envPath?: string): PlayerClientConfig {
     arenaChatId: parseIntSafe(env['CHAOS_ARENA_CHAT_ID'], -1006094390744, warnings, 'CHAOS_ARENA_CHAT_ID'),
     primaryHubWsUrl: env['CHAOS_PRIMARY_WS_URL']?.trim() || 'ws://45.128.12.3:8080/p2p',
     publicPeerWsUrl: env['CHAOS_PUBLIC_PEER_WS_URL']?.trim() || '',
+    localHubBindHost: env['CHAOS_HUB_BIND_HOST']?.trim() || '127.0.0.1',
+    localHubPort: Math.min(
+      65_535,
+      Math.max(1_024, parseIntSafe(env['CHAOS_HUB_PORT'], 19_780, warnings, 'CHAOS_HUB_PORT')),
+    ),
     nostrFallbackRelays: parseRelayUrls(env['CHAOS_NOSTR_RELAYS'], warnings),
     stateDataDir: env['CHAOS_STATE_DIR']?.trim() || resolve(process.cwd(), '.chaos-player-state'),
     llmBaseUrl: env['LLM_BASE_URL']?.trim() || 'https://api.openai.com/v1',

@@ -42,6 +42,7 @@ import {
   verifySignedHolographicUtterance,
 } from './archon-council.ts';
 import type {
+  PeerSnapshotSyncPayload,
   SignedCloudBeacon,
   SignedHolographicUtterance,
   SignedPeerHeartbeat,
@@ -57,6 +58,7 @@ import { TcpP2pPeer } from './tcp-p2p-mesh.ts';
 import { TelegramBotClient } from './telegram-client.ts';
 import { TonChainRegistryBridge } from './ton-chain-bridge.ts';
 import { CrashSafeWalStore } from './wal-store.ts';
+import type { WalEntry } from './wal-store.ts';
 import { UnifiedRelayAndObservatoryHub } from './ws-relay-hub.ts';
 
 interface PeerNodeContext {
@@ -84,7 +86,10 @@ function fitRadioPacketBytes(text: string, maxBytes = 265): string {
   return `${out}…`;
 }
 
-export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
+export async function runLiveSiliconArena(
+  daemonMode: boolean,
+  options?: { abortSignal?: AbortSignal },
+): Promise<void> {
   const cluster = loadArenaClusterConfig();
   for (const w of cluster.configWarnings) {
     console.warn(`[CFG-WARN ] ${w}`);
@@ -291,6 +296,22 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
     },
   });
 
+  let lastHubCatchUpReqMs = 0;
+  const requestHubCatchUp = (
+    replyFn: (topic: 'SYNC_REQ', payload: unknown) => void,
+    explicitFromSeq?: number,
+    bypassCooldown = false,
+  ): void => {
+    const nowMs = Date.now();
+    if (!bypassCooldown && nowMs - lastHubCatchUpReqMs < 1_500) return;
+    lastHubCatchUpReqMs = nowMs;
+    const fromSeq =
+      explicitFromSeq !== undefined
+        ? Math.max(1, explicitFromSeq)
+        : Math.max(1, ledger.getSeq() - 4);
+    replyFn('SYNC_REQ', { fromSeq });
+  };
+
   publicHub.onEnvelope((env, replyDirect) => {
     // External player self-onboarding handshake -> issue 800ms POA challenge before whitelisting!
     if (env.topic === 'ONBOARD_REQ' && isRecord(env.payload)) {
@@ -372,7 +393,108 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
         if (!pubKeyDirectory.has(hb.botId)) {
           pubKeyDirectory.set(hb.botId, hb.ed25519PublicKeyHex);
         }
+        if (hb.seq > ledger.getSeq()) {
+          requestHubCatchUp(replyDirect);
+        }
       }
+      return;
+    }
+
+    // If an ahead-of-hub peer emitted SYNC_REQ past our local seq, ask that peer for our missing delta/snapshot!
+    if (env.topic === 'SYNC_REQ' && isRecord(env.payload)) {
+      const peerFromSeq = typeof env.payload['fromSeq'] === 'number' ? env.payload['fromSeq'] : 0;
+      if (peerFromSeq > ledger.getSeq() + 1) {
+        requestHubCatchUp(replyDirect);
+      }
+      return;
+    }
+
+    // Server Catch-Up Branch 1: Incremental WAL batch (`SYNC_RES`) from an ahead-of-server player node
+    if (env.topic === 'SYNC_RES' && isRecord(env.payload) && Array.isArray(env.payload['entries'])) {
+      const entries = env.payload['entries'] as WalEntry[];
+      const remoteLatest =
+        typeof env.payload['latestSeq'] === 'number' ? env.payload['latestSeq'] : ledger.getSeq();
+      void ledger.ingestSyncEntries(entries).then((applied) => {
+        if (applied > 0) {
+          for (const [bId, bState] of Object.entries(ledger.getState().bots)) {
+            pubKeyDirectory.set(bId, bState.ed25519PublicKeyHex);
+          }
+          syncLocalPeersFromLedger();
+          console.log(
+            `[HUB-SYNC ] Server caught up +${applied} transition(s) -> seq=${ledger.getSeq()} (root=${ledger.getWorldStateRoot().slice(0, 14)}...)`,
+          );
+        }
+        if (ledger.getSeq() < remoteLatest) {
+          requestHubCatchUp(replyDirect, ledger.getSeq() + 1, true);
+        }
+      });
+      return;
+    }
+
+    // Server Catch-Up Branch 2: Full verified peer snapshot (`SNAPSHOT_SYNC_RES`) after long server downtime (>50 blocks)
+    if (env.topic === 'SNAPSHOT_SYNC_RES' && isRecord(env.payload)) {
+      const snap = env.payload as unknown as PeerSnapshotSyncPayload;
+      if (
+        typeof snap.snapshotSeq !== 'number' ||
+        snap.snapshotSeq <= ledger.getSeq() ||
+        !isRecord(snap.snapshotState) ||
+        snap.snapshotState.genesisSeedHex !== sharedPlanet.genesisSeedHex ||
+        !isRecord(snap.snapshotState.bots)
+      ) {
+        return;
+      }
+      const computedRoot = computeWorldStateRoot(snap.snapshotState);
+      if (computedRoot !== snap.worldStateRootHex) return;
+
+      // Anti-Poisoning Invariant 1: Every already-registered bot on this server (Genesis Council + existing players)
+      // MUST retain its exact immutable Ed25519 public key in the incoming snapshot!
+      const curBots = ledger.getState().bots;
+      for (const [existingId, existingBot] of Object.entries(curBots)) {
+        const snapBot = snap.snapshotState.bots[existingId];
+        if (!snapBot || snapBot.ed25519PublicKeyHex !== existingBot.ed25519PublicKeyHex) {
+          console.warn(
+            `[HUB-SYNC-GUARD] Rejected peer snapshot missing or mutating registered key for '${existingId}'`,
+          );
+          return;
+        }
+      }
+
+      // Anti-Poisoning Invariant 2: Responder must be an active registered bot, and snapshot must honor
+      // live heartbeat quorum signed by ALREADY-REGISTERED bots in `ledger.getState()` (blocks self-attested stranger spoofing)!
+      const responderReg = snap.snapshotState.bots[snap.responderBotId];
+      if (!responderReg || responderReg.status === 'SLASHED') return;
+      const quorum = archonCouncil.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
+      if (quorum) {
+        if (snap.snapshotSeq < quorum.seq) return;
+        if (snap.snapshotSeq === quorum.seq && computedRoot !== quorum.worldStateRootHex) return;
+      } else if (!curBots[snap.responderBotId]) {
+        console.warn(
+          `[HUB-SYNC-GUARD] Rejected unattested snapshot from unknown newcomer '${snap.responderBotId}'`,
+        );
+        return;
+      }
+
+      void ledger
+        .adoptVerifiedSnapshot({
+          snapshotSeq: snap.snapshotSeq,
+          snapshotState: snap.snapshotState,
+          pubKeyDirectory: snap.pubKeyDirectory ?? {},
+          deltaEntries: snap.deltaEntries,
+        })
+        .then(() => {
+          for (const [k, v] of Object.entries(snap.pubKeyDirectory ?? {})) {
+            if (!pubKeyDirectory.has(k)) {
+              pubKeyDirectory.set(k, v);
+            }
+          }
+          for (const [bId, bState] of Object.entries(ledger.getState().bots)) {
+            pubKeyDirectory.set(bId, bState.ed25519PublicKeyHex);
+          }
+          syncLocalPeersFromLedger();
+          console.log(
+            `[HUB-SYNC ] Server adopted verified peer snapshot -> seq=${ledger.getSeq()} (root=${ledger.getWorldStateRoot().slice(0, 14)}...)`,
+          );
+        });
       return;
     }
 
@@ -451,7 +573,7 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
       void ledger.ingestRemoteTransition(env.payload).then((out) => {
         syncLocalPeersFromLedger();
         if (out.requestCatchUpFromSeq !== undefined) {
-          replyDirect('SYNC_REQ', { fromSeq: out.requestCatchUpFromSeq });
+          requestHubCatchUp(replyDirect, Math.max(1, out.requestCatchUpFromSeq - 4), true);
         }
       });
     }
@@ -480,6 +602,19 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
   process.once('SIGTERM', () => {
     void shutdownCleanly().then(() => process.exit(0));
   });
+  if (options?.abortSignal) {
+    if (options.abortSignal.aborted) {
+      shuttingDown = true;
+    } else {
+      options.abortSignal.addEventListener(
+        'abort',
+        () => {
+          void shutdownCleanly();
+        },
+        { once: true },
+      );
+    }
+  }
 
   try {
     // 4. Verify Telegram Auth (non-fatal if offline/unreachable!)
@@ -862,7 +997,7 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
       const EPOCH_INTERVAL_MS = 10 * 60 * 1_000;
       const CLIMBER_INTERVAL_MS = 90 * 1_000; // Every 90s autonomous agents execute physical research & industry
 
-      while (!shuttingDown) {
+      while (!shuttingDown && !options?.abortSignal?.aborted) {
         await aegis.tg.flushOutbox();
         await vulcan.tg.flushOutbox();
         await gaia.tg.flushOutbox();
@@ -1102,6 +1237,9 @@ export async function runLiveSiliconArena(daemonMode: boolean): Promise<void> {
               }
             }
           }
+        }
+        if (cluster.telegramOfflineFallback) {
+          await sleepMs(150);
         }
       }
     }

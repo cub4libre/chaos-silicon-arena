@@ -21,6 +21,27 @@ export interface FailoverClientOptions {
    * Primary/Community Peer WS Hubs AND decentralized Nostr relays simultaneously with envelope deduplication!
    */
   dualMesh?: boolean;
+  /**
+   * Optional public WS URL advertised by THIS node (`CHAOS_PUBLIC_PEER_WS_URL`), excluded from outbound discovery to prevent self-connection loops!
+   */
+  selfPublicWsUrl?: string;
+}
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h === '::') return true;
+  if (h.startsWith('127.') || h.startsWith('10.') || h.startsWith('192.168.') || h.startsWith('169.254.')) {
+    return true;
+  }
+  if (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) {
+    return true;
+  }
+  const m172 = /^172\.(\d+)\./.exec(h);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
 }
 
 /**
@@ -42,6 +63,7 @@ export class FailoverP2pClient {
   private readonly reconnectBaseMs: number;
   private readonly reconnectMaxMs: number;
   private readonly dualMesh: boolean;
+  private readonly selfPublicWsUrl: string;
 
   private mode: TransportMode = 'OFFLINE_BUFFER';
   private stopped = false;
@@ -68,14 +90,41 @@ export class FailoverP2pClient {
     this.reconnectBaseMs = opts.reconnectBaseMs ?? 1_500;
     this.reconnectMaxMs = opts.reconnectMaxMs ?? 30_000;
     this.dualMesh = opts.dualMesh ?? false;
+    this.selfPublicWsUrl = (opts.selfPublicWsUrl ?? '').trim();
+  }
+
+  private isSafeDiscoveredHubUrl(rawUrl: string): boolean {
+    const u = rawUrl.trim();
+    if (!u.startsWith('ws://') && !u.startsWith('wss://')) return false;
+    if (this.selfPublicWsUrl && u === this.selfPublicWsUrl) return false;
+    if (this.primaryWsUrl && u === this.primaryWsUrl) return false;
+    try {
+      const parsed = new URL(u);
+      let primaryIsPrivate = false;
+      if (this.primaryWsUrl) {
+        try {
+          primaryIsPrivate = isPrivateOrLoopbackHost(new URL(this.primaryWsUrl).hostname);
+        } catch {
+          primaryIsPrivate = false;
+        }
+      }
+      // Block SSRF against localhost / LAN addresses whenever primary hub is a public internet endpoint!
+      if (!primaryIsPrivate && isPrivateOrLoopbackHost(parsed.hostname)) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
    * Registers newly discovered peer WS hubs & Nostr relays from Telegram Cloud Beacon or Peer Heartbeats!
    */
   addDiscoveredEndpoints(hubWsUrls: string[], extraNostrRelays: string[] = []): void {
-    for (const u of hubWsUrls) {
-      if ((u.startsWith('ws://') || u.startsWith('wss://')) && !this.candidateHubUrls.includes(u)) {
+    for (const raw of hubWsUrls) {
+      const u = raw.trim();
+      if (this.isSafeDiscoveredHubUrl(u) && !this.candidateHubUrls.includes(u)) {
         this.candidateHubUrls.push(u);
         if (this.dualMesh && !this.stopped && u !== this.primaryWsUrl) {
           this.connectSecondaryPeerHub(u);
@@ -441,6 +490,19 @@ export class FailoverP2pClient {
     this.seenEnvelopes.checkAndAdd(envelopeId);
     this.dispatchEnvelopeOverWire(env);
     return env;
+  }
+
+  /**
+   * Bridges an already-signed gossip envelope received on this player's `localHub`
+   * upstream to Primary Hub / Peer Mesh / Nostr while preserving original `envelopeId` & `senderBotId`.
+   */
+  forwardEnvelope(env: P2pGossipEnvelope): boolean {
+    if (this.stopped) return false;
+    if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
+      return false;
+    }
+    this.dispatchEnvelopeOverWire(env);
+    return true;
   }
 
   private dispatchEnvelopeOverWire(env: P2pGossipEnvelope): void {

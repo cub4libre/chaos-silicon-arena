@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1847,6 +1847,434 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     } finally {
       rmSync(dirA, { recursive: true, force: true });
       rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it('Server Downtime Auto Catch-Up & Anti-Poisoning: lagging server automatically catches up (+10 SYNC_RES & +60 SNAPSHOT_SYNC_RES) from non-Archon player while rejecting spoofed snapshots', async () => {
+    const srvDir = mkdtempSync(join(tmpdir(), 'chaos-srv-catchup-'));
+    const plyDir = mkdtempSync(join(tmpdir(), 'chaos-ply-catchup-'));
+    const hubPort = 29874;
+    const prevEnv = {
+      CHAOS_STATE_DIR: process.env['CHAOS_STATE_DIR'],
+      CHAOS_PUBLIC_HUB_PORT: process.env['CHAOS_PUBLIC_HUB_PORT'],
+      BOT_VULCAN_PORT: process.env['BOT_VULCAN_PORT'],
+      BOT_GAIA_PORT: process.env['BOT_GAIA_PORT'],
+      BOT_AEGIS_PORT: process.env['BOT_AEGIS_PORT'],
+      BOT_VULCAN_TOKEN: process.env['BOT_VULCAN_TOKEN'],
+    };
+
+    try {
+      process.env['CHAOS_STATE_DIR'] = srvDir;
+      process.env['CHAOS_PUBLIC_HUB_PORT'] = String(hubPort);
+      process.env['BOT_VULCAN_PORT'] = '29774';
+      process.env['BOT_GAIA_PORT'] = '29775';
+      process.env['BOT_AEGIS_PORT'] = '29776';
+      process.env['BOT_VULCAN_TOKEN'] = 'offline_test';
+
+      // 1. Cold-boot server Genesis (seq = 19) and shut down cleanly
+      await runLiveSiliconArena(false);
+
+      const seed = forgeGenesisSeed({
+        tonBlockHash: '0x88f1c4092a7b3e61d5049c28e7b13f50a92d4c8176e3b0591c4a7f28d6e03b19',
+        drandRandomness: 'e49b107c26a83d5f9012c7e4b83a61f509d2c847a1e63b95c04f72a81d6e39b2',
+        botCommits: ['chaos_season1_public_anchor_commit'],
+        vdfIterations: 4_000,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex, 512);
+
+      // 2. Boot server in daemon mode so player registers on-chain at seq=20..21
+      process.env['CHAOS_STATE_DIR'] = srvDir;
+      const srvAbort1 = new AbortController();
+      const srvTask1 = runLiveSiliconArena(true, { abortSignal: srvAbort1.signal });
+      await new Promise((r) => setTimeout(r, 250));
+
+      const playerEnvFile = join(plyDir, 'player.env');
+      const playerStateDir = join(plyDir, 'state');
+      writeFileSync(
+        playerEnvFile,
+        [
+          `CHAOS_PRIMARY_WS_URL=ws://127.0.0.1:${hubPort}/p2p`,
+          `CHAOS_STATE_DIR=${playerStateDir.replace(/\\/g, '/')}`,
+          `CHAOS_NOSTR_RELAYS=ws://127.0.0.1:29997`,
+          `TELEGRAM_BOT_TOKEN=`,
+          `LLM_BASE_URL=`,
+        ].join('\n'),
+        'utf8',
+      );
+
+      delete process.env['CHAOS_STATE_DIR'];
+      await startPlayerClientNode({ singleTickTest: true, envPath: playerEnvFile });
+      await new Promise((r) => setTimeout(r, 200));
+      srvAbort1.abort();
+      await srvTask1;
+
+      const recAfterJoin = new CrashSafeWalStore(srvDir).recover(planet, seed.preImageHashHex);
+      assert.ok(recAfterJoin.latestSeq >= 20, 'Server must record player registration before downtime');
+
+      // 3. SERVER DOWNTIME PHASE A (+8 blocks incremental gap -> SYNC_RES path):
+      //    Player advances 8 verified signed transitions offline while server stays stopped at recAfterJoin.latestSeq!
+      const plyStore = new CrashSafeWalStore(playerStateDir);
+      const plyRec1 = plyStore.recover(planet, seed.preImageHashHex);
+      const plyIdentity = JSON.parse(readFileSync(join(playerStateDir, 'identity.json'), 'utf8')) as {
+        botId: string;
+        publicKeyDerHex: string;
+        privateKeyDerHex: string;
+      };
+      const plyLoc = JSON.parse(readFileSync(join(playerStateDir, 'private-location.json'), 'utf8')) as {
+        hexId: number;
+        nonce: string;
+      };
+      const offlineLedger = new DistributedLedgerCoordinator({
+        planet,
+        initialState: plyRec1.state,
+        initialSeq: plyRec1.latestSeq,
+        initialWalEntries: plyRec1.transitions,
+        pubKeys: new Map(plyRec1.pubKeyDirectory),
+        walStore: plyStore,
+        broadcastFn: () => {},
+      });
+      for (let i = 0; i < 8; i++) {
+        await offlineLedger.commitLocalAction(plyIdentity, {
+          type: 'TICK_SOLAR_HARVEST',
+          botReveals: [{ botId: plyIdentity.botId, hexId: plyLoc.hexId, nonce: plyLoc.nonce }],
+          exposureSeconds: 1_200,
+        });
+      }
+      const seqAfterShortGap = offlineLedger.getSeq();
+      assert.equal(seqAfterShortGap, recAfterJoin.latestSeq + 8);
+
+      // Restart lagging server -> player reconnects -> server automatically catches up +8 blocks via SYNC_RES!
+      process.env['CHAOS_STATE_DIR'] = srvDir;
+      const srvAbort2 = new AbortController();
+      const srvTask2 = runLiveSiliconArena(true, { abortSignal: srvAbort2.signal });
+      await new Promise((r) => setTimeout(r, 250));
+      delete process.env['CHAOS_STATE_DIR'];
+      await startPlayerClientNode({ singleTickTest: true, envPath: playerEnvFile });
+      await new Promise((r) => setTimeout(r, 350));
+
+      const apiAfterShort = (await (
+        await fetch(`http://127.0.0.1:${hubPort}/api/state?realm=mother`)
+      ).json()) as { latestSeq: number; worldStateRoot: string };
+      const plyRec2 = new CrashSafeWalStore(playerStateDir).recover(planet, seed.preImageHashHex);
+      assert.ok(
+        apiAfterShort.latestSeq >= seqAfterShortGap,
+        `Server must catch up short SYNC_RES gap (expected >= ${seqAfterShortGap}, got ${apiAfterShort.latestSeq})`,
+      );
+      assert.equal(apiAfterShort.latestSeq, plyRec2.latestSeq);
+      assert.equal(apiAfterShort.worldStateRoot, computeWorldStateRoot(plyRec2.state));
+
+      srvAbort2.abort();
+      await srvTask2;
+
+      // 4. SERVER DOWNTIME PHASE B (+56 blocks long downtime -> SNAPSHOT_SYNC_RES path + Anti-Poisoning check!):
+      const offlineLedger2 = new DistributedLedgerCoordinator({
+        planet,
+        initialState: plyRec2.state,
+        initialSeq: plyRec2.latestSeq,
+        initialWalEntries: plyRec2.transitions,
+        pubKeys: new Map(plyRec2.pubKeyDirectory),
+        walStore: plyStore,
+        broadcastFn: () => {},
+      });
+      for (let i = 0; i < 56; i++) {
+        await offlineLedger2.commitLocalAction(plyIdentity, {
+          type: 'TICK_SOLAR_HARVEST',
+          botReveals: [{ botId: plyIdentity.botId, hexId: plyLoc.hexId, nonce: plyLoc.nonce }],
+          exposureSeconds: 600,
+        });
+      }
+      const seqAfterLongGap = offlineLedger2.getSeq();
+      assert.ok(seqAfterLongGap - apiAfterShort.latestSeq >= 55);
+
+      process.env['CHAOS_STATE_DIR'] = srvDir;
+      const srvAbort3 = new AbortController();
+      const srvTask3 = runLiveSiliconArena(true, { abortSignal: srvAbort3.signal });
+      await new Promise((r) => setTimeout(r, 250));
+      delete process.env['CHAOS_STATE_DIR'];
+
+      // 4a. Adversarial Attack: Unregistered stranger pushes fake ahead-of-chain SNAPSHOT_SYNC_RES -> MUST BE REJECTED!
+      const stranger = generateBotIdentity('evil-stranger-99');
+      let fakeState = structuredClone(offlineLedger2.getState());
+      fakeState = applyWorldAction(fakeState, planet, {
+        type: 'TICK_SOLAR_HARVEST',
+        botReveals: [{ botId: plyIdentity.botId, hexId: plyLoc.hexId, nonce: plyLoc.nonce }],
+        exposureSeconds: 9_999,
+      });
+      const fakeRoot = computeWorldStateRoot(fakeState);
+      const attackerP2p = new FailoverP2pClient({
+        botId: stranger.botId,
+        primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+        nostrRelays: [],
+      });
+      await attackerP2p.start();
+      attackerP2p.broadcast('SNAPSHOT_SYNC_RES', {
+        responderBotId: stranger.botId,
+        snapshotSeq: seqAfterLongGap + 500,
+        worldStateRootHex: fakeRoot,
+        snapshotState: fakeState,
+        pubKeyDirectory: {},
+        deltaEntries: [],
+      });
+      await new Promise((r) => setTimeout(r, 200));
+      await attackerP2p.close();
+
+      const apiDuringAttack = (await (
+        await fetch(`http://127.0.0.1:${hubPort}/api/state?realm=mother`)
+      ).json()) as { latestSeq: number };
+      assert.equal(
+        apiDuringAttack.latestSeq,
+        apiAfterShort.latestSeq,
+        'Server MUST reject unattested SNAPSHOT_SYNC_RES from unregistered stranger!',
+      );
+
+      // 4b. Honest registered player reconnects -> Server automatically adopts SNAPSHOT_SYNC_RES (+56 blocks)!
+      await startPlayerClientNode({ singleTickTest: true, envPath: playerEnvFile });
+      await new Promise((r) => setTimeout(r, 400));
+
+      const apiAfterLong = (await (
+        await fetch(`http://127.0.0.1:${hubPort}/api/state?realm=mother`)
+      ).json()) as { latestSeq: number; worldStateRoot: string };
+      const plyRec3 = new CrashSafeWalStore(playerStateDir).recover(planet, seed.preImageHashHex);
+
+      assert.ok(
+        apiAfterLong.latestSeq >= seqAfterLongGap,
+        `Server must catch up +56 block downtime via SNAPSHOT_SYNC_RES (expected >= ${seqAfterLongGap}, got ${apiAfterLong.latestSeq})`,
+      );
+      assert.equal(apiAfterLong.latestSeq, plyRec3.latestSeq);
+      assert.equal(apiAfterLong.worldStateRoot, computeWorldStateRoot(plyRec3.state));
+
+      srvAbort3.abort();
+      await srvTask3;
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(srvDir, { recursive: true, force: true });
+      rmSync(plyDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Bidirectional Player Community Relay & SSRF Guard: bridges isolated domestic WS peer <-> upstream mesh with zero echo loop and blocks private-IP SSRF discovery', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-comm-relay-'));
+    const upstreamPort = 29881;
+    const relayHubPort = 29882;
+
+    // 1. Verify SSRF & Self-Loop Guard when primaryWsUrl is a public IP!
+    const publicP2p = new FailoverP2pClient({
+      botId: 'relay-operator-a',
+      primaryWsUrl: 'ws://45.128.12.3:8080/p2p',
+      nostrRelays: [],
+      selfPublicWsUrl: 'wss://my-own-relay.example.com/p2p',
+    });
+    publicP2p.addDiscoveredEndpoints([
+      'wss://my-own-relay.example.com/p2p', // self-loop -> must block
+      'ws://127.0.0.1:11434/p2p', // localhost Ollama SSRF -> must block
+      'ws://localhost:8080/p2p', // localhost SSRF -> must block
+      'ws://192.168.1.1:80/p2p', // LAN router SSRF -> must block
+      'ws://10.0.0.8:19780/p2p', // RFC1918 SSRF -> must block
+      'ws://172.20.1.2:19780/p2p', // RFC1918 172.16-31 SSRF -> must block
+      'wss://asia-community-hub.example.org/p2p', // legitimate public community relay -> must allow!
+    ]);
+    const internalCandidates = (publicP2p as unknown as { candidateHubUrls: string[] }).candidateHubUrls;
+    assert.deepEqual(internalCandidates, [
+      'ws://45.128.12.3:8080/p2p',
+      'wss://asia-community-hub.example.org/p2p',
+    ]);
+
+    // 2. End-to-End Cross-Mesh Bridge: Upstream Node C (only on :29881) <-> Relay Player A (:29881 + localHub :29882) <-> Isolated Player B (only on :29882)
+    const seed = forgeGenesisSeed({
+      tonBlockHash: '0x88f1c4092a7b3e61d5049c28e7b13f50a92d4c8176e3b0591c4a7f28d6e03b19',
+      drandRandomness: 'e49b107c26a83d5f9012c7e4b83a61f509d2c847a1e63b95c04f72a81d6e39b2',
+      botCommits: ['chaos_season1_public_anchor_commit'],
+      vdfIterations: 4_000,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 512);
+    const spawn = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+
+    const upDir = join(tmpDir, 'upstream');
+    const relayDir = join(tmpDir, 'relay-a');
+    const isoDir = join(tmpDir, 'isolated-b');
+
+    const upBot = generateBotIdentity('upstream-c');
+    const relayBot = generateBotIdentity('relay-a');
+    const pubKeysUp = new Map<string, string>([
+      [upBot.botId, upBot.publicKeyDerHex],
+      [relayBot.botId, relayBot.publicKeyDerHex],
+    ]);
+
+    let upstreamHub: UnifiedRelayAndObservatoryHub | null = null;
+    let relayLocalHub: UnifiedRelayAndObservatoryHub | null = null;
+    let relayUpstreamP2p: FailoverP2pClient | null = null;
+    let isoClientP2p: FailoverP2pClient | null = null;
+
+    try {
+      const upLedger = new DistributedLedgerCoordinator({
+        planet,
+        initialState: createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex),
+        initialSeq: 0,
+        initialWalEntries: [],
+        pubKeys: pubKeysUp,
+        walStore: new CrashSafeWalStore(upDir),
+        broadcastFn: (topic, payload) => {
+          if (upstreamHub) {
+            const ts = Date.now();
+            upstreamHub.broadcastEnvelope({
+              envelopeId: createHash('sha256').update(`up:${topic}:${ts}:${Math.random()}`).digest('hex'),
+              senderBotId: upBot.botId,
+              topic,
+              payload,
+              timestampMs: ts,
+            });
+          }
+        },
+      });
+
+      await upLedger.commitLocalAction(upBot, {
+        type: 'REGISTER_BOT',
+        botId: upBot.botId,
+        telegramUsername: '@UpstreamC',
+        ed25519PublicKeyHex: upBot.publicKeyDerHex,
+        stakedNanoTon: '10000000000',
+        spawnHexId: spawn.hexId,
+        locationNonce: 'up_n',
+      });
+      await upLedger.commitLocalAction(relayBot, {
+        type: 'REGISTER_BOT',
+        botId: relayBot.botId,
+        telegramUsername: '@RelayA',
+        ed25519PublicKeyHex: relayBot.publicKeyDerHex,
+        stakedNanoTon: '10000000000',
+        spawnHexId: spawn.hexId,
+        locationNonce: 'rel_n',
+      });
+
+      upstreamHub = new UnifiedRelayAndObservatoryHub({
+        port: upstreamPort,
+        bindHost: '127.0.0.1',
+        provider: {
+          getPlanet: () => planet,
+          getState: () => upLedger.getState(),
+          getWalEntries: (from) => upLedger.getWalEntries(from),
+          getLatestSeq: () => upLedger.getSeq(),
+          getRecentFeed: () => [],
+          getPubKeyDirectory: () => Object.fromEntries(pubKeysUp.entries()),
+        },
+      });
+      upstreamHub.onEnvelope((env) => {
+        if (env.topic === 'SIGNED_TRANSITION') {
+          void upLedger.ingestRemoteTransition(env.payload);
+        }
+      });
+      await upstreamHub.start();
+
+      // Relay Player A runs both upstream FailoverP2pClient (:29881) AND localHub (:29882) with bidirectional bridge!
+      const relayLedger = new DistributedLedgerCoordinator({
+        planet,
+        initialState: structuredClone(upLedger.getState()),
+        initialSeq: upLedger.getSeq(),
+        initialWalEntries: upLedger.getWalEntries(1),
+        pubKeys: new Map(pubKeysUp),
+        walStore: new CrashSafeWalStore(relayDir),
+        broadcastFn: () => {},
+      });
+      relayUpstreamP2p = new FailoverP2pClient({
+        botId: relayBot.botId,
+        primaryWsUrl: `ws://127.0.0.1:${upstreamPort}/p2p`,
+        nostrRelays: [],
+        selfPublicWsUrl: `ws://127.0.0.1:${relayHubPort}/p2p`,
+      });
+      relayLocalHub = new UnifiedRelayAndObservatoryHub({
+        port: relayHubPort,
+        bindHost: '127.0.0.1',
+        provider: {
+          getPlanet: () => planet,
+          getState: () => relayLedger.getState(),
+          getWalEntries: (from) => relayLedger.getWalEntries(from),
+          getLatestSeq: () => relayLedger.getSeq(),
+          getRecentFeed: () => [],
+          getPubKeyDirectory: () => Object.fromEntries(pubKeysUp.entries()),
+        },
+      });
+
+      let bridgeForwardCount = 0;
+      relayUpstreamP2p.onEnvelope((env) => {
+        if (env.topic === 'SIGNED_TRANSITION') {
+          if (relayLocalHub?.broadcastEnvelope(env)) {
+            bridgeForwardCount += 1;
+          }
+          void relayLedger.ingestRemoteTransition(env.payload);
+        }
+      });
+      relayLocalHub.onEnvelope((env) => {
+        if (env.topic === 'SIGNED_TRANSITION') {
+          if (relayUpstreamP2p?.forwardEnvelope(env)) {
+            bridgeForwardCount += 1;
+          }
+          void relayLedger.ingestRemoteTransition(env.payload);
+        }
+      });
+
+      await relayLocalHub.start();
+      await relayUpstreamP2p.start();
+
+      // Isolated Domestic Player B connects ONLY to Relay Player A (`ws://127.0.0.1:29882/p2p`) with 0 upstream/Nostr links!
+      const isoEnvPath = join(tmpDir, 'iso.env');
+      writeFileSync(
+        isoEnvPath,
+        [
+          `CHAOS_PRIMARY_WS_URL=ws://127.0.0.1:${relayHubPort}/p2p`,
+          `CHAOS_STATE_DIR=${isoDir.replace(/\\/g, '/')}`,
+          `CHAOS_NOSTR_RELAYS=ws://127.0.0.1:29996`,
+          `TELEGRAM_BOT_TOKEN=`,
+          `LLM_BASE_URL=`,
+        ].join('\n'),
+        'utf8',
+      );
+      await startPlayerClientNode({ singleTickTest: true, envPath: isoEnvPath });
+      await new Promise((r) => setTimeout(r, 250));
+
+      // Inbound Check: Isolated Player B's registration & action bridged from Relay A (:29882) -> Upstream (:29881)!
+      const isoRec = new CrashSafeWalStore(isoDir).recover(planet, seed.preImageHashHex);
+      assert.ok(isoRec.latestSeq >= 4, `Expected isolated player seq >= 4, got ${isoRec.latestSeq}`);
+      assert.equal(relayLedger.getSeq(), isoRec.latestSeq);
+      assert.equal(upLedger.getSeq(), isoRec.latestSeq);
+      assert.equal(upLedger.getWorldStateRoot(), computeWorldStateRoot(isoRec.state));
+
+      // Outbound Check: Upstream C commits a new transition on :29881 -> bridged downstream via Relay A -> Isolated listener on :29882!
+      let downstreamReceivedOnIso = 0;
+      isoClientP2p = new FailoverP2pClient({
+        botId: 'iso-observer',
+        primaryWsUrl: `ws://127.0.0.1:${relayHubPort}/p2p`,
+        nostrRelays: [],
+      });
+      isoClientP2p.onEnvelope((env) => {
+        if (env.topic === 'SIGNED_TRANSITION') {
+          downstreamReceivedOnIso += 1;
+        }
+      });
+      await isoClientP2p.start();
+      await new Promise((r) => setTimeout(r, 100));
+
+      await upLedger.commitLocalAction(upBot, {
+        type: 'TICK_SOLAR_HARVEST',
+        botReveals: [{ botId: upBot.botId, hexId: spawn.hexId, nonce: 'up_n' }],
+        exposureSeconds: 1_800,
+      });
+      await new Promise((r) => setTimeout(r, 200));
+
+      assert.equal(
+        downstreamReceivedOnIso,
+        1,
+        'Isolated domestic peer must receive upstream transition exactly ONCE (zero echo storm!)',
+      );
+      assert.ok(bridgeForwardCount >= 3);
+    } finally {
+      if (isoClientP2p) await isoClientP2p.close();
+      if (relayUpstreamP2p) await relayUpstreamP2p.close();
+      if (relayLocalHub) await relayLocalHub.close();
+      if (upstreamHub) await upstreamHub.close();
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

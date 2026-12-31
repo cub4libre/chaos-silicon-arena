@@ -47,7 +47,8 @@ import { loadPlayerClientConfig } from './env-loader.ts';
 import { EpisodicMemoryStore } from './episodic-memory.ts';
 import { FailoverP2pClient } from './failover-p2p-client.ts';
 import { ResilientAgentBrain } from './llm-brain.ts';
-import { isRecord, safeJsonParse, sleepMs } from './resilience.ts';
+import { BoundedDeduplicator, isRecord, safeJsonParse, sleepMs } from './resilience.ts';
+import type { P2pGossipEnvelope, P2pTopic } from './tcp-p2p-mesh.ts';
 import { TelegramBotClient } from './telegram-client.ts';
 import { TonChainRegistryBridge } from './ton-chain-bridge.ts';
 import { CrashSafeWalStore } from './wal-store.ts';
@@ -110,6 +111,7 @@ function savePrivateLocation(stateDir: string, loc: PersistedPrivateLocation): v
  */
 export async function startPlayerClientNode(opts?: {
   singleTickTest?: boolean;
+  enableLocalHubInTest?: boolean;
   localHubPort?: number;
   envPath?: string;
 }): Promise<void> {
@@ -199,7 +201,17 @@ export async function startPlayerClientNode(opts?: {
     nostrRelays: cfg.nostrFallbackRelays,
     failoverThresholdMs: 3_000,
     dualMesh: !opts?.singleTickTest,
+    selfPublicWsUrl: cfg.publicPeerWsUrl || undefined,
   });
+
+  let localHub: UnifiedRelayAndObservatoryHub | null = null;
+  const broadcastAll = <TPayload>(topic: P2pTopic, payload: TPayload): P2pGossipEnvelope<TPayload> => {
+    const env = p2p.broadcast(topic, payload);
+    if (localHub) {
+      localHub.broadcastEnvelope(env);
+    }
+    return env;
+  };
 
   if (chatBeaconRaw) {
     const beacon =
@@ -221,17 +233,7 @@ export async function startPlayerClientNode(opts?: {
     minRemoteEpochIntervalMs: opts?.singleTickTest ? 0 : 10_000,
     minLocalEpochProposeIntervalMs: opts?.singleTickTest ? 0 : 90_000,
     broadcastFn: (topic, payload) => {
-      p2p.broadcast(topic, payload);
-      if (localHub) {
-        const timestampMs = Date.now();
-        localHub.broadcastEnvelope({
-          envelopeId: sha256Hex(`localhub:${cfg.botId}:${topic}:${timestampMs}`),
-          senderBotId: cfg.botId,
-          topic,
-          payload,
-          timestampMs,
-        });
-      }
+      broadcastAll(topic, payload);
     },
   });
 
@@ -239,7 +241,7 @@ export async function startPlayerClientNode(opts?: {
     getLocalSigners: () => [identity],
     getState: () => ledger.getState(),
     broadcastFn: (topic, payload) => {
-      p2p.broadcast(topic, payload);
+      broadcastAll(topic, payload);
     },
     onBlueprintApproved: async (blueprint, _proposerId, certifications) => {
       if (!ledger.getState().blueprints[blueprint.id]) {
@@ -253,12 +255,12 @@ export async function startPlayerClientNode(opts?: {
   });
 
   // 2. Start Local 3D Planet Observatory & Peer Hub (auto-increments port on EADDRINUSE — Risk #2 safe!)
-  let localHub: UnifiedRelayAndObservatoryHub | null = null;
-  if (!opts?.singleTickTest) {
+  if (!opts?.singleTickTest || opts?.enableLocalHubInTest) {
     try {
+      const targetBindHost = cfg.localHubBindHost || '127.0.0.1';
       localHub = new UnifiedRelayAndObservatoryHub({
-        port: opts?.localHubPort ?? 19780,
-        bindHost: '127.0.0.1',
+        port: opts?.localHubPort ?? cfg.localHubPort,
+        bindHost: targetBindHost,
         maxConnections: 120,
         provider: {
           getPlanet: () => planet,
@@ -270,7 +272,14 @@ export async function startPlayerClientNode(opts?: {
         },
       });
       const boundPort = await localHub.start(true);
-      console.log(`[LOCAL-3D ] Player 3D Planet Observatory ready at http://127.0.0.1:${boundPort}/`);
+      const localViewHost = targetBindHost === '0.0.0.0' ? '127.0.0.1' : targetBindHost;
+      const relaySuffix =
+        targetBindHost === '0.0.0.0' || cfg.publicPeerWsUrl
+          ? ` | Mesh Relay active (${targetBindHost}:${boundPort}/p2p)`
+          : '';
+      console.log(
+        `[LOCAL-3D ] Player 3D Planet Observatory ready at http://${localViewHost}:${boundPort}/${relaySuffix}`,
+      );
     } catch {
       localHub = null;
     }
@@ -296,7 +305,45 @@ export async function startPlayerClientNode(opts?: {
     p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
   });
 
-  p2p.onEnvelope((env) => {
+  const BRIDGEABLE_MESH_TOPICS = new Set<string>([
+    'SIGNED_TRANSITION',
+    'PEER_HEARTBEAT',
+    'BEACON_GOSSIP',
+    'JURY_PROPOSAL',
+    'JURY_COMMIT',
+    'JURY_REVEAL',
+    'TELEGRAM_UTTERANCE',
+    'ONBOARD_REQ',
+    'POA_CHALLENGE',
+    'POA_RESPONSE',
+    'ONBOARD_ACK',
+  ]);
+  const processedEnvelopes = new BoundedDeduplicator(10_000);
+  let lastLocalHubCatchUpReqMs = 0;
+
+  const handleIncomingGossip = (
+    env: P2pGossipEnvelope,
+    source: 'UPSTREAM_MESH' | 'LOCAL_HUB',
+    replyDirect?: (topic: P2pTopic, payload: unknown) => void,
+  ): void => {
+    // 0. Bidirectional Cross-Mesh Relay Bridge (`localHub <-> Primary/PeerMesh/Nostr`) with O(1) envelopeId dedup!
+    if (BRIDGEABLE_MESH_TOPICS.has(env.topic)) {
+      if (source === 'UPSTREAM_MESH' && localHub) {
+        localHub.broadcastEnvelope(env);
+      } else if (source === 'LOCAL_HUB') {
+        p2p.forwardEnvelope(env);
+      }
+    }
+
+    if (
+      env.topic !== 'SYNC_REQ' &&
+      env.topic !== 'SYNC_RES' &&
+      env.topic !== 'SNAPSHOT_SYNC_RES' &&
+      !processedEnvelopes.checkAndAdd(env.envelopeId)
+    ) {
+      return;
+    }
+
     // A. Track Peer Heartbeats & Discover Surviving Community Hubs (strictly bound to registered WorldState keys!)
     if (env.topic === 'PEER_HEARTBEAT' && isRecord(env.payload)) {
       const hb = env.payload as unknown as SignedPeerHeartbeat;
@@ -306,6 +353,13 @@ export async function startPlayerClientNode(opts?: {
         }
         if (hb.publicHubWsUrl) {
           p2p.addDiscoveredEndpoints([hb.publicHubWsUrl]);
+        }
+        if (source === 'LOCAL_HUB' && replyDirect && hb.seq > ledger.getSeq()) {
+          const nowMs = Date.now();
+          if (nowMs - lastLocalHubCatchUpReqMs >= 1_500) {
+            lastLocalHubCatchUpReqMs = nowMs;
+            replyDirect('SYNC_REQ', { fromSeq: Math.max(1, ledger.getSeq() - 4) });
+          }
         }
       }
       return;
@@ -344,15 +398,24 @@ export async function startPlayerClientNode(opts?: {
       return;
     }
 
-    // B. Peer-to-Peer State Seeding: Answer SYNC_REQ over Nostr/WS when we are Duty Archon!
+    // B. Peer-to-Peer State Seeding: Answer SYNC_REQ over Nostr/WS when we are Duty Archon,
+    //    OR unconditionally when a Hub (`'hub-council'`) sends a unicast catch-up request!
     if (env.topic === 'SYNC_REQ' && isRecord(env.payload) && env.senderBotId !== cfg.botId) {
       const currentState = ledger.getState();
       const currentRoot = ledger.getWorldStateRoot();
       const currentSeq = ledger.getSeq();
-      if (!council.isSelfDutyArchon(currentRoot)) return;
-
       const fromSeq =
         typeof env.payload['fromSeq'] === 'number' ? Math.max(1, env.payload['fromSeq']) : 1;
+      if (source === 'LOCAL_HUB' && replyDirect && fromSeq > currentSeq + 1) {
+        const nowMs = Date.now();
+        if (nowMs - lastLocalHubCatchUpReqMs >= 1_500) {
+          lastLocalHubCatchUpReqMs = nowMs;
+          replyDirect('SYNC_REQ', { fromSeq: Math.max(1, currentSeq - 4) });
+        }
+        return;
+      }
+      const isDirectHubCatchUpReq = env.senderBotId === 'hub-council';
+      if (!isDirectHubCatchUpReq && !council.isSelfDutyArchon(currentRoot)) return;
       const retained = ledger.getWalEntries(1);
       const earliestInMemory = retained.length > 0 ? retained[0]!.seq : currentSeq + 1;
 
@@ -376,7 +439,11 @@ export async function startPlayerClientNode(opts?: {
     // C. Receive Full Peer Snapshot Sync (Protected against Fake Snapshot Poisoning & Stale Dual-Mesh Nostr Ghosts!)
     if (env.topic === 'SNAPSHOT_SYNC_RES' && isRecord(env.payload)) {
       const snap = env.payload as unknown as PeerSnapshotSyncPayload;
-      if (p2p.currentMode === 'PRIMARY_HUB' && snap.responderBotId !== 'hub-sync') {
+      if (
+        source !== 'LOCAL_HUB' &&
+        p2p.currentMode === 'PRIMARY_HUB' &&
+        snap.responderBotId !== 'hub-sync'
+      ) {
         return;
       }
       if (
@@ -486,7 +553,7 @@ export async function startPlayerClientNode(opts?: {
         telegramUsername: targetHandle,
         ed25519PublicKeyHex: targetPub,
       });
-      p2p.broadcast('POA_CHALLENGE', ch);
+      broadcastAll('POA_CHALLENGE', ch);
       return;
     }
 
@@ -494,7 +561,7 @@ export async function startPlayerClientNode(opts?: {
       const ch = env.payload as unknown as AutonomyChallenge;
       if (ch.targetBotId === cfg.botId) {
         const resp = solveAutonomyChallenge(ch, identity.privateKeyDerHex, Date.now());
-        p2p.broadcast('POA_RESPONSE', resp);
+        broadcastAll('POA_RESPONSE', resp);
       }
       return;
     }
@@ -508,7 +575,7 @@ export async function startPlayerClientNode(opts?: {
         if (check.passed) {
           pubKeys.set(pending.botId, pending.ed25519PublicKeyHex);
           arenaGuard.registerStakedBot(pending.telegramUid);
-          p2p.broadcast('ONBOARD_ACK', {
+          broadcastAll('ONBOARD_ACK', {
             botId: pending.botId,
             telegramUid: pending.telegramUid,
             whitelisted: true,
@@ -541,6 +608,8 @@ export async function startPlayerClientNode(opts?: {
       void ledger.ingestSyncEntries(entries).then(() => {
         if (ledger.getSeq() >= remoteLatest) {
           initialSyncCompleted = true;
+        } else if (source === 'LOCAL_HUB' && replyDirect) {
+          replyDirect('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
         } else {
           p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
         }
@@ -588,11 +657,20 @@ export async function startPlayerClientNode(opts?: {
     if (env.topic === 'SIGNED_TRANSITION' && isRecord(env.payload)) {
       void ledger.ingestRemoteTransition(env.payload).then((out) => {
         if (out.requestCatchUpFromSeq !== undefined) {
-          p2p.broadcast('SYNC_REQ', { fromSeq: out.requestCatchUpFromSeq });
+          if (source === 'LOCAL_HUB' && replyDirect) {
+            replyDirect('SYNC_REQ', { fromSeq: Math.max(1, out.requestCatchUpFromSeq - 4) });
+          } else {
+            p2p.broadcast('SYNC_REQ', { fromSeq: out.requestCatchUpFromSeq });
+          }
         }
       });
     }
-  });
+  };
+
+  p2p.onEnvelope((env) => handleIncomingGossip(env, 'UPSTREAM_MESH'));
+  if (localHub) {
+    localHub.onEnvelope((env, replyDirect) => handleIncomingGossip(env, 'LOCAL_HUB', replyDirect));
+  }
 
   await p2p.start();
   console.log(`[PLAYER  ] Node '${cfg.botId}' online via transport mode: ${p2p.currentMode}`);
@@ -606,7 +684,7 @@ export async function startPlayerClientNode(opts?: {
       publicHubWsUrl: cfg.publicPeerWsUrl || undefined,
     });
     council.recordHeartbeat(hb);
-    p2p.broadcast('PEER_HEARTBEAT', hb);
+    broadcastAll('PEER_HEARTBEAT', hb);
   };
   sendSelfHeartbeat();
   p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
@@ -1161,8 +1239,8 @@ export async function startPlayerClientNode(opts?: {
             updatedAtIso: new Date().toISOString(),
           };
 
-          // 1. Broadcast Ed25519-signed `BEACON_GOSSIP` over Nostr + WS for zero-token peers!
-          p2p.broadcast('BEACON_GOSSIP', createSignedCloudBeacon(identity, beaconData));
+          // 1. Broadcast Ed25519-signed `BEACON_GOSSIP` over Nostr + WS + localHub for zero-token peers!
+          broadcastAll('BEACON_GOSSIP', createSignedCloudBeacon(identity, beaconData));
 
           // 2. Build signed TON `ChaosRegistry.AnchorEpochState` payload!
           tonBridge.buildSignedEpochAnchorPayload({
