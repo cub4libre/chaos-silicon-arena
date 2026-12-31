@@ -11,11 +11,13 @@ import {
   PENROSE_QUASAR_JET_EXPOSURE_MG,
   applyWorldAction,
   canonicalJson,
+  cloneWorldStateCow,
   computeTransportEnergyJ,
   computeWorldStateRoot,
   createInitialWorldState,
   deriveCosmicEraState,
   forgeGenesisSeed,
+  freezeWorldStateCatalogs,
   generateChildUniverseTopology,
   generateExoplanetTopology,
   generatePlanet,
@@ -1781,6 +1783,60 @@ describe('CHAOS Core — Phase 1 Deterministic Genesis & Physics Engine', () => 
           entropyTaxPermille: 0,
         }),
       /safe-integer overflow/,
+    );
+  });
+
+  it('cloneWorldStateCow + freezeWorldStateCatalogs preserve 100% bit-exact WorldStateRoot parity with un-frozen structuredClone', () => {
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'aa'.repeat(32),
+      drandRandomness: 'bb'.repeat(32),
+      botCommits: ['cow_commit_1'],
+      vdfIterations: 32,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    const landHex = planet.cells.find((c) => !c.isOcean && c.continentId === 0)!.hexId;
+    let state = createInitialWorldState(seed.genesisSeedHex, 'dd'.repeat(32));
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_BOT',
+      botId: 'cow_tester',
+      telegramUsername: '@cow_tester',
+      ed25519PublicKeyHex: 'ee'.repeat(32),
+      stakedNanoTon: '1000000000',
+      spawnHexId: landHex,
+      locationNonce: 'cow_n1',
+    });
+    state.customMaterials = {
+      cow_chip: {
+        id: 'cow_chip',
+        nameZh: '测试筹码',
+        formula: 'C',
+        category: 'ENGINEERED_COMPONENT',
+        compositionPpm: { C: 1_000_000 },
+      },
+    };
+    state.childUniverses = Array.from({ length: 40 }, (_, idx) => ({
+      childUniverseId: idx + 1,
+      universeDepth: 1,
+      childGenesisSeedHex: String(idx + 1).padStart(64, '0'),
+      titleZh: `测试子宇宙 #${idx + 1}`,
+      architectBotId: 'cow_tester',
+      ignitedAtEpoch: 10,
+      fineStructureShiftPermille: 0,
+      energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
+    }));
+
+    const unFrozenClone = structuredClone(state);
+    const frozenState = freezeWorldStateCatalogs(cloneWorldStateCow(state));
+
+    assert.equal(
+      computeWorldStateRoot(frozenState),
+      computeWorldStateRoot(unFrozenClone),
+      'Frozen WeakMap-memoized WorldStateRoot MUST equal un-frozen canonical WorldStateRoot bit-for-bit',
+    );
+    assert.equal(
+      frozenState.blueprints['charcoal_pyrolysis'],
+      state.blueprints['charcoal_pyrolysis'],
+      'Immutable blueprint entries should be reference-shared across CoW clones',
     );
   });
 });

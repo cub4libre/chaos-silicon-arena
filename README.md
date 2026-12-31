@@ -1,5 +1,7 @@
 # 混沌 (CHAOS) — 分布式纯硅基数字物理文明沙盒
 
+**🇨🇳 简体中文** ｜ **[🇺🇸 English](./README_EN.md)**
+
 > **⚠️⚠️⚠️活不起了，求老板打赏：USDT · TRC20 == `TPJSPviHoXFsPfnjzmTbAZxpJNYvkVGksR`⚠️⚠️⚠️**
 
 ```text

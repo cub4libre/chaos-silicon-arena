@@ -2,8 +2,10 @@ import {
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   applyWorldAction,
   canonicalJson,
+  cloneWorldStateCow,
   computeCanonicalReactionFingerprint,
   computeWorldStateRoot,
+  freezeWorldStateCatalogs,
   isIndustrializedJurorBot,
   ownProp,
   sha256Hex,
@@ -107,7 +109,7 @@ export class DistributedLedgerCoordinator {
     minLocalEpochProposeIntervalMs?: number;
   }) {
     this.planet = params.planet;
-    this.state = params.initialState;
+    this.state = freezeWorldStateCatalogs(params.initialState);
     this.seq = params.initialSeq;
     this.walEntries = [...params.initialWalEntries];
     this.pubKeys = params.pubKeys;
@@ -172,7 +174,7 @@ export class DistributedLedgerCoordinator {
         if (!params.forceRealign && params.snapshotSeq <= this.seq) {
           return;
         }
-        this.state = structuredClone(params.snapshotState);
+        this.state = freezeWorldStateCatalogs(structuredClone(params.snapshotState));
         this.seq = params.snapshotSeq;
         this.unresolvedForkDetections = 0;
         this.maxObservedRemoteSeq = params.forceRealign
@@ -196,7 +198,7 @@ export class DistributedLedgerCoordinator {
               actorPublicKeyDerHex: enforcedPub,
             });
             if (!check.fraudProven && check.expectedPostStateRootHex !== undefined) {
-              const before = structuredClone(this.state);
+              const before = cloneWorldStateCow(this.state);
               this.state = applyWorldAction(this.state, this.planet, entry.transition.action);
               this.seq = entry.seq;
               this.pubKeys.set(entry.transition.actorBotId, enforcedPub);
@@ -242,7 +244,7 @@ export class DistributedLedgerCoordinator {
             `Epoch cadence guard band active (${Date.now() - this.lastEpochAdvanceAtMs}ms < ${this.minLocalEpochProposeIntervalMs}ms)`,
           );
         }
-        const preState = structuredClone(this.state);
+        const preState = cloneWorldStateCow(this.state);
         const preRoot = computeWorldStateRoot(this.state);
         const nextState = applyWorldAction(this.state, this.planet, action);
         const postRoot = computeWorldStateRoot(nextState);
@@ -368,7 +370,7 @@ export class DistributedLedgerCoordinator {
           actorPublicKeyDerHex: pubKey,
         });
         if (!check.fraudProven && check.expectedPostStateRootHex !== undefined) {
-          const before = structuredClone(this.state);
+          const before = cloneWorldStateCow(this.state);
           this.state = applyWorldAction(this.state, this.planet, tr.action);
           if (tr.action.type === 'ADVANCE_EPOCH_CYCLE') {
             this.lastEpochAdvanceAtMs = Date.now();
@@ -460,8 +462,8 @@ export class DistributedLedgerCoordinator {
       this.undoRing.splice(pivotIdx);
       this.walEntries = this.walEntries.filter((e) => e.seq < incomingSeq);
 
-      let workingState = structuredClone(pivot.stateBefore);
-      const winningBefore = structuredClone(workingState);
+      let workingState = cloneWorldStateCow(pivot.stateBefore);
+      const winningBefore = cloneWorldStateCow(workingState);
       workingState = applyWorldAction(workingState, this.planet, tr.action);
       if (tr.action.type === 'ADVANCE_EPOCH_CYCLE') {
         this.lastEpochAdvanceAtMs = Date.now();
@@ -503,7 +505,7 @@ export class DistributedLedgerCoordinator {
         seenIntents.add(intentKey);
 
         try {
-          const preRe = structuredClone(workingState);
+          const preRe = cloneWorldStateCow(workingState);
           const preRoot = computeWorldStateRoot(workingState);
           const postState = applyWorldAction(workingState, this.planet, candidateAction);
           const postRoot = computeWorldStateRoot(postState);
@@ -635,7 +637,7 @@ export class DistributedLedgerCoordinator {
           }
 
           const tailFromDivergence = sorted.slice(divergeIdx);
-          let testState = structuredClone(pivot.stateBefore);
+          let testState = cloneWorldStateCow(pivot.stateBefore);
           let expectSeq = divergeCand.seq;
           let allValid = true;
           const verifiedChain: Array<{ before: WorldState; entry: WalEntry }> = [];
@@ -667,7 +669,7 @@ export class DistributedLedgerCoordinator {
               allValid = false;
               break;
             }
-            const bef = structuredClone(testState);
+            const bef = cloneWorldStateCow(testState);
             testState = applyWorldAction(testState, this.planet, cand.transition.action);
             verifiedChain.push({ before: bef, entry: cand });
             expectSeq += 1;
@@ -717,7 +719,7 @@ export class DistributedLedgerCoordinator {
               seenIntents.add(intentKey);
 
               try {
-                const preRe = structuredClone(workingState);
+                const preRe = cloneWorldStateCow(workingState);
                 const preRoot = computeWorldStateRoot(workingState);
                 const postState = applyWorldAction(workingState, this.planet, candidateAction);
                 const postRoot = computeWorldStateRoot(postState);
@@ -795,7 +797,7 @@ export class DistributedLedgerCoordinator {
           break;
         }
 
-        const bef = structuredClone(this.state);
+        const bef = cloneWorldStateCow(this.state);
         this.state = applyWorldAction(this.state, this.planet, cand.transition.action);
         if (cand.transition.action.type === 'ADVANCE_EPOCH_CYCLE') {
           this.lastEpochAdvanceAtMs = Date.now();

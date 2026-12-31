@@ -16,6 +16,7 @@ import {
   canonicalJson,
   computeWorldStateRoot,
   createInitialWorldState,
+  freezeWorldStateCatalogs,
   sha256Hex,
 } from '../../chaos-core/src/index.ts';
 import type { PlanetTopology, WorldState } from '../../chaos-core/src/index.ts';
@@ -120,7 +121,7 @@ export class CrashSafeWalStore {
     if (!existsSync(path)) return null;
     try {
       const raw = readFileSync(path, 'utf8');
-      const parsed = safeJsonParse<SnapshotFile>(raw, 16 * 1024 * 1024);
+      const parsed = safeJsonParse<SnapshotFile>(raw, 64 * 1024 * 1024);
       if (!parsed.ok || !isRecord(parsed.value)) return null;
       const snap = parsed.value;
       if (
@@ -160,7 +161,7 @@ export class CrashSafeWalStore {
       this.tryLoadValidSnapshot(this.snapshotBakPath, planet.genesisSeedHex);
 
     if (snap) {
-      baseState = snap.state;
+      baseState = freezeWorldStateCatalogs(snap.state);
       lastSeq = snap.lastAppliedSeq;
       recoveredFromSnapshot = true;
       for (const [k, v] of Object.entries(snap.pubKeyDirectory)) {

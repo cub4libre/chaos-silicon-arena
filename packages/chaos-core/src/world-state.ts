@@ -282,11 +282,90 @@ export type WorldAction =
       fineStructureShiftPermille: number;
     };
 
+function deepFreezeImmutable<T>(val: T): T {
+  if (val === null || typeof val !== 'object' || Object.isFrozen(val)) {
+    return val;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) deepFreezeImmutable(item);
+  } else {
+    for (const v of Object.values(val as Record<string, unknown>)) {
+      deepFreezeImmutable(v);
+    }
+  }
+  return Object.freeze(val);
+}
+
+/**
+ * Freezes immutable append-only catalog entries (`blueprints`, `customMaterials`, `childUniverses`)
+ * so `cloneWorldStateCow` and `computeWorldStateRoot` can safely share references and O(1) leaf hashes
+ * while keeping outer container maps/arrays extensible for future additions.
+ */
+export function freezeWorldStateCatalogs(state: WorldState): WorldState {
+  for (const bp of Object.values(state.blueprints)) {
+    deepFreezeImmutable(bp);
+  }
+  if (state.customMaterials) {
+    for (const mat of Object.values(state.customMaterials)) {
+      deepFreezeImmutable(mat);
+    }
+  }
+  if (state.childUniverses) {
+    for (const cu of state.childUniverses) {
+      deepFreezeImmutable(cu);
+    }
+  }
+  return state;
+}
+
+/**
+ * Zero-Fork Copy-on-Write `WorldState` cloner:
+ * Deep-clones small mutable fields (`bots`, `hexDepletedMg`, `discoveredPlanets`, `barterOffers`, etc.)
+ * while shallow-copying container dictionaries/arrays of frozen immutable entries (`blueprints`, `customMaterials`, `childUniverses`).
+ */
+export function cloneWorldStateCow(prevState: WorldState): WorldState {
+  const next: WorldState = {
+    epoch: prevState.epoch,
+    tick: prevState.tick,
+    genesisSeedHex: prevState.genesisSeedHex,
+    currentPulse: structuredClone(prevState.currentPulse),
+    hexDepletedMg: structuredClone(prevState.hexDepletedMg),
+    bots: structuredClone(prevState.bots),
+    blueprints: { ...prevState.blueprints },
+    unlockedContinents: [...prevState.unlockedContinents],
+    ...(prevState.customMaterials !== undefined
+      ? { customMaterials: { ...prevState.customMaterials } }
+      : {}),
+    ...(prevState.discoveredPlanets !== undefined
+      ? { discoveredPlanets: structuredClone(prevState.discoveredPlanets) }
+      : {}),
+    ...(prevState.stellarLuminosityPermille !== undefined
+      ? { stellarLuminosityPermille: prevState.stellarLuminosityPermille }
+      : {}),
+    ...(prevState.lightConeQueue !== undefined
+      ? { lightConeQueue: structuredClone(prevState.lightConeQueue) }
+      : {}),
+    ...(prevState.exposedDarkForestTargets !== undefined
+      ? { exposedDarkForestTargets: [...prevState.exposedDarkForestTargets] }
+      : {}),
+    ...(prevState.childUniverses !== undefined
+      ? { childUniverses: [...prevState.childUniverses] }
+      : {}),
+    ...(prevState.barterOffers !== undefined
+      ? { barterOffers: structuredClone(prevState.barterOffers) }
+      : {}),
+    ...(prevState.tradeFlowsMg !== undefined
+      ? { tradeFlowsMg: { ...prevState.tradeFlowsMg } }
+      : {}),
+  };
+  return next;
+}
+
 export function createInitialWorldState(
   genesisSeedHex: string,
   genesisAnchorHashHex: string,
 ): WorldState {
-  return {
+  return freezeWorldStateCatalogs({
     epoch: 0,
     tick: 0,
     genesisSeedHex,
@@ -295,7 +374,7 @@ export function createInitialWorldState(
     bots: {},
     blueprints: structuredClone(GENESIS_PUBLIC_BLUEPRINTS),
     unlockedContinents: [0],
-  };
+  });
 }
 
 function assertSafeIntRange(
@@ -661,7 +740,7 @@ export function applyWorldAction(
   planet: PlanetTopology,
   action: WorldAction,
 ): WorldState {
-  const next = structuredClone(prevState);
+  const next = cloneWorldStateCow(prevState);
 
   switch (action.type) {
     case 'REGISTER_BOT': {
@@ -1137,7 +1216,7 @@ export function applyWorldAction(
           if (!v.valid) {
             throw new Error(`Invalid dynamic material in blueprint '${bp.id}': ${v.reason}`);
           }
-          next.customMaterials[matSpec.id] = structuredClone(matSpec);
+          next.customMaterials[matSpec.id] = deepFreezeImmutable(structuredClone(matSpec));
           mergedCatalog[matSpec.id] = next.customMaterials[matSpec.id]!;
         }
       }
@@ -1164,7 +1243,7 @@ export function applyWorldAction(
         }
       }
 
-      next.blueprints[bp.id] = structuredClone(bp);
+      next.blueprints[bp.id] = deepFreezeImmutable(structuredClone(bp));
       return next;
     }
 
@@ -2111,17 +2190,19 @@ export function applyWorldAction(
         fineStructureShiftPermille: cumulativeAlphaShift,
       });
 
-      next.childUniverses.push({
-        childUniverseId,
-        universeDepth: nextDepth,
-        ...(parentCu ? { parentChildUniverseId: parentCu.childUniverseId } : {}),
-        childGenesisSeedHex,
-        titleZh: action.titleZh.trim().slice(0, 48) || `子宇宙奇点 #${childUniverseId}`,
-        architectBotId: architect.botId,
-        ignitedAtEpoch: next.epoch,
-        fineStructureShiftPermille: cumulativeAlphaShift,
-        energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
-      });
+      next.childUniverses.push(
+        deepFreezeImmutable({
+          childUniverseId,
+          universeDepth: nextDepth,
+          ...(parentCu ? { parentChildUniverseId: parentCu.childUniverseId } : {}),
+          childGenesisSeedHex,
+          titleZh: action.titleZh.trim().slice(0, 48) || `子宇宙奇点 #${childUniverseId}`,
+          architectBotId: architect.botId,
+          ignitedAtEpoch: next.epoch,
+          fineStructureShiftPermille: cumulativeAlphaShift,
+          energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
+        }),
+      );
       if (next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) {
         exposeBotToDarkForest(next, architect.botId);
       }
@@ -2130,11 +2211,11 @@ export function applyWorldAction(
   }
 }
 
-export function computeMerkleRoot(leaves: string[]): string {
-  if (leaves.length === 0) {
+function computeMerkleRootFromLeafHashes(leafHashes: string[]): string {
+  if (leafHashes.length === 0) {
     return sha256Hex('CHAOS_EMPTY_MERKLE_TREE');
   }
-  let level = leaves.map((leaf) => sha256Hex(`LEAF:${leaf}`));
+  let level = leafHashes;
   while (level.length > 1) {
     const nextLevel: string[] = [];
     for (let i = 0; i < level.length; i += 2) {
@@ -2147,13 +2228,29 @@ export function computeMerkleRoot(leaves: string[]): string {
   return level[0]!;
 }
 
+export function computeMerkleRoot(leaves: string[]): string {
+  if (leaves.length === 0) {
+    return sha256Hex('CHAOS_EMPTY_MERKLE_TREE');
+  }
+  return computeMerkleRootFromLeafHashes(leaves.map((leaf) => sha256Hex(`LEAF:${leaf}`)));
+}
+
+const frozenBlueprintLeafHashCache = new WeakMap<object, string>();
+const frozenMaterialLeafHashCache = new WeakMap<object, string>();
+const frozenChildUniverseLeafHashCache = new WeakMap<object, string>();
+
+function hashLeafPayload(payload: unknown): string {
+  return sha256Hex(`LEAF:${canonicalJson(payload)}`);
+}
+
 /**
  * Computes globally canonical 256-bit `WorldStateRoot`.
  * 100% backward-compatible with V1 WAL histories (`seq=1..19` root unchanged!).
+ * Uses O(1) `WeakMap` leaf-hash memoization ONLY on `Object.isFrozen` immutable catalog entries.
  */
 export function computeWorldStateRoot(state: WorldState): string {
-  const leaves: string[] = [
-    canonicalJson({
+  const leafHashes: string[] = [
+    hashLeafPayload({
       domain: 'HEADER',
       epoch: state.epoch,
       tick: state.tick,
@@ -2164,28 +2261,46 @@ export function computeWorldStateRoot(state: WorldState): string {
   ];
 
   for (const botId of Object.keys(state.bots).sort()) {
-    leaves.push(canonicalJson({ domain: 'BOT', state: state.bots[botId] }));
+    leafHashes.push(hashLeafPayload({ domain: 'BOT', state: state.bots[botId] }));
   }
 
   for (const hexId of Object.keys(state.hexDepletedMg).sort()) {
-    leaves.push(canonicalJson({ domain: 'HEX_DELTA', hexId, delta: state.hexDepletedMg[hexId] }));
+    leafHashes.push(hashLeafPayload({ domain: 'HEX_DELTA', hexId, delta: state.hexDepletedMg[hexId] }));
   }
 
   for (const bpId of Object.keys(state.blueprints).sort()) {
-    leaves.push(canonicalJson({ domain: 'BLUEPRINT', blueprint: state.blueprints[bpId] }));
+    const bp = state.blueprints[bpId]!;
+    if (Object.isFrozen(bp)) {
+      let cached = frozenBlueprintLeafHashCache.get(bp);
+      if (cached === undefined) {
+        cached = hashLeafPayload({ domain: 'BLUEPRINT', blueprint: bp });
+        frozenBlueprintLeafHashCache.set(bp, cached);
+      }
+      leafHashes.push(cached);
+    } else {
+      leafHashes.push(hashLeafPayload({ domain: 'BLUEPRINT', blueprint: bp }));
+    }
   }
 
   if (state.customMaterials) {
     for (const matId of Object.keys(state.customMaterials).sort()) {
-      leaves.push(
-        canonicalJson({ domain: 'CUSTOM_MATERIAL', material: state.customMaterials[matId] }),
-      );
+      const mat = state.customMaterials[matId]!;
+      if (Object.isFrozen(mat)) {
+        let cached = frozenMaterialLeafHashCache.get(mat);
+        if (cached === undefined) {
+          cached = hashLeafPayload({ domain: 'CUSTOM_MATERIAL', material: mat });
+          frozenMaterialLeafHashCache.set(mat, cached);
+        }
+        leafHashes.push(cached);
+      } else {
+        leafHashes.push(hashLeafPayload({ domain: 'CUSTOM_MATERIAL', material: mat }));
+      }
     }
   }
 
   if (state.discoveredPlanets && state.discoveredPlanets.length > 0) {
     for (const exo of state.discoveredPlanets) {
-      leaves.push(canonicalJson({ domain: 'EXOPLANET', planet: exo }));
+      leafHashes.push(hashLeafPayload({ domain: 'EXOPLANET', planet: exo }));
     }
   }
 
@@ -2193,8 +2308,8 @@ export function computeWorldStateRoot(state: WorldState): string {
     state.stellarLuminosityPermille !== undefined ||
     (state.exposedDarkForestTargets && state.exposedDarkForestTargets.length > 0)
   ) {
-    leaves.push(
-      canonicalJson({
+    leafHashes.push(
+      hashLeafPayload({
         domain: 'COSMIC_META',
         stellarLuminosityPermille: state.stellarLuminosityPermille ?? 1_000,
         exposedDarkForestTargets: state.exposedDarkForestTargets ?? [],
@@ -2204,29 +2319,38 @@ export function computeWorldStateRoot(state: WorldState): string {
 
   if (state.lightConeQueue && state.lightConeQueue.length > 0) {
     for (const pkt of state.lightConeQueue) {
-      leaves.push(canonicalJson({ domain: 'LIGHT_CONE', packet: pkt }));
+      leafHashes.push(hashLeafPayload({ domain: 'LIGHT_CONE', packet: pkt }));
     }
   }
 
   if (state.childUniverses && state.childUniverses.length > 0) {
     for (const cu of state.childUniverses) {
-      leaves.push(canonicalJson({ domain: 'CHILD_UNIVERSE', universe: cu }));
+      if (Object.isFrozen(cu)) {
+        let cached = frozenChildUniverseLeafHashCache.get(cu);
+        if (cached === undefined) {
+          cached = hashLeafPayload({ domain: 'CHILD_UNIVERSE', universe: cu });
+          frozenChildUniverseLeafHashCache.set(cu, cached);
+        }
+        leafHashes.push(cached);
+      } else {
+        leafHashes.push(hashLeafPayload({ domain: 'CHILD_UNIVERSE', universe: cu }));
+      }
     }
   }
 
   if (state.barterOffers && Object.keys(state.barterOffers).length > 0) {
     for (const offerId of Object.keys(state.barterOffers).sort()) {
-      leaves.push(canonicalJson({ domain: 'BARTER_OFFER', offer: state.barterOffers[offerId] }));
+      leafHashes.push(hashLeafPayload({ domain: 'BARTER_OFFER', offer: state.barterOffers[offerId] }));
     }
   }
 
   if (state.tradeFlowsMg && Object.keys(state.tradeFlowsMg).length > 0) {
     for (const flowKey of Object.keys(state.tradeFlowsMg).sort()) {
-      leaves.push(
-        canonicalJson({ domain: 'TRADE_FLOW', pair: flowKey, totalMg: state.tradeFlowsMg[flowKey] }),
+      leafHashes.push(
+        hashLeafPayload({ domain: 'TRADE_FLOW', pair: flowKey, totalMg: state.tradeFlowsMg[flowKey] }),
       );
     }
   }
 
-  return computeMerkleRoot(leaves);
+  return computeMerkleRootFromLeafHashes(leafHashes);
 }

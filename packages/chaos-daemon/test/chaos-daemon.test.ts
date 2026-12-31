@@ -3060,6 +3060,112 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
         2,
         'Warm checkpoint MUST preserve historical patent citations even after cold .gz rotation!',
       );
+
+      // Verify `/api/blueprint` OPEN_PATENT Lavoisier element balance vs TRADE_SECRET input redaction!
+      state.blueprints['secret_chip_bp'] = {
+        id: 'secret_chip_bp',
+        nameZh: '绝密筹码工艺',
+        description: '商业机密测试',
+        inputsMg: { malachite_ore: 900_000, soot_carbon: 100_000 },
+        outputsMg: { charcoal: 1_000_000 },
+        byproductsMg: {},
+        minTempK: 860,
+        minPressurePa: 101_325,
+        requiredToleranceUm: 2_000,
+        activationEnergyJ: 500_000,
+        inventorBotId: idInventor.botId,
+        discoveredAtEpoch: 5,
+        visibility: 'TRADE_SECRET',
+        royaltyPermille: 500,
+      };
+      state.childUniverses = Array.from({ length: 60 }, (_, idx) => ({
+        childUniverseId: idx + 1,
+        universeDepth: 1,
+        childGenesisSeedHex: String(idx + 1).padStart(64, 'a'),
+        titleZh: `子宇宙 #${idx + 1}`,
+        architectBotId: idInventor.botId,
+        ignitedAtEpoch: 5,
+        fineStructureShiftPermille: 0,
+        energyInvestedJ: '1000000000000000000000000',
+      }));
+      state.bots[idInventor.botId]!.currentChildUniverseId = 3;
+
+      const openSpec = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/blueprint?id=alpha_patent_002`)
+      ).json()) as { ok: boolean; blueprint: { isRedactedTradeSecret: boolean; inputs: unknown[]; elementBalance: unknown[]; stats: { externalCitations: number } } };
+      assert.equal(openSpec.ok, true);
+      assert.equal(openSpec.blueprint.isRedactedTradeSecret, false);
+      assert.ok(openSpec.blueprint.inputs.length > 0);
+      assert.ok(openSpec.blueprint.elementBalance.length > 0);
+      assert.equal(openSpec.blueprint.stats.externalCitations, 1);
+
+      const secretSpec = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/blueprint?id=secret_chip_bp`)
+      ).json()) as { ok: boolean; blueprint: { isRedactedTradeSecret: boolean; inputs: unknown[]; elementBalance: unknown[] } };
+      assert.equal(secretSpec.ok, true);
+      assert.equal(secretSpec.blueprint.isRedactedTradeSecret, true);
+      assert.equal(secretSpec.blueprint.inputs.length, 0, 'TRADE_SECRET inputs MUST be redacted on server!');
+      assert.equal(secretSpec.blueprint.elementBalance.length, 0);
+
+      // Verify `/api/state` trims 60 childUniverses down to occupied (#3) + latest 24 (= 25 items) while reporting childUniversesCount = 60!
+      const dietSnap = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/state?lite=1`)
+      ).json()) as {
+        childUniversesCount: number;
+        childUniversesSig: string;
+        childUniverses: Array<{ childUniverseId: number }>;
+      };
+      assert.equal(dietSnap.childUniversesCount, 60);
+      assert.equal(dietSnap.childUniversesSig, '60:3');
+      assert.equal(dietSnap.childUniverses.length, 25);
+      assert.ok(dietSnap.childUniverses.some((u) => u.childUniverseId === 3));
+
+      // If bot warps from childUniverse #3 to historical #12 (cuTotal still 60!), `cuSig=60:3` MUST detect the move and push #12!
+      state.bots[idInventor.botId]!.currentChildUniverseId = 12;
+      const movedCuSnap = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/state?lite=1&cuSig=${encodeURIComponent(dietSnap.childUniversesSig)}`)
+      ).json()) as {
+        childUniversesSig: string;
+        childUniverses?: Array<{ childUniverseId: number }>;
+      };
+      assert.equal(movedCuSnap.childUniversesSig, '60:12');
+      assert.ok(Array.isArray(movedCuSnap.childUniverses));
+      assert.ok(movedCuSnap.childUniverses!.some((u) => u.childUniverseId === 12));
+
+      // Verify ALL inline `<script>` blocks in 3D Observatory HTML compile cleanly in V8 AND `safeBig` regex `/^\d+$/` is intact!
+      const { Script } = await import('node:vm');
+      const obsHtml = await (await fetch(`http://127.0.0.1:${port2}/`)).text();
+      assert.ok(
+        obsHtml.includes('return /^\\d+$/.test(s) ? BigInt(s) : 0n;'),
+        'Emitted browser JS MUST preserve /^\\d+$/ in safeBig (never eaten into /^d+$/)!',
+      );
+      const inlineScripts = [
+        ...obsHtml.matchAll(/<script(?![^>]*type=["']importmap["'])(?![^>]*src=)[^>]*>([\s\S]*?)<\/script>/gi),
+      ];
+      assert.ok(inlineScripts.length >= 2);
+      for (const m of inlineScripts) {
+        const jsSource = m[1]!.replace(/\bimport\s+[^;]+;/g, '');
+        assert.doesNotThrow(
+          () => new Script(jsSource),
+          'Every inline <script> emitted by 3D Observatory MUST be syntactically valid JS!',
+        );
+      }
+
+      // Verify `/api/universes` cold archive returns all 60!
+      const uniArch = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/universes?offset=0&limit=100`)
+      ).json()) as { ok: boolean; total: number; childUniverses: unknown[] };
+      assert.equal(uniArch.ok, true);
+      assert.equal(uniArch.total, 60);
+      assert.equal(uniArch.childUniverses.length, 60);
+
+      // Verify `/api/wal?afterSeq=3` compatibility alias returns seq >= 4!
+      const walAfter = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/wal?afterSeq=3`)
+      ).json()) as { ok: boolean; fromSeq: number; entries: Array<{ seq: number }> };
+      assert.equal(walAfter.ok, true);
+      assert.equal(walAfter.fromSeq, 4);
+      assert.equal(walAfter.entries[0]?.seq, 4);
     } finally {
       if (hub1) await hub1.close();
       if (hub2) await hub2.close();

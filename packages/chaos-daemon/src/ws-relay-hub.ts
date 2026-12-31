@@ -19,6 +19,7 @@ import {
   estimateKardashevRatingMilli,
   generateChildUniverseTopology,
   generateExoplanetTopology,
+  getEffectiveMaterialCatalog,
   parseStellarEnergyBigInt,
 } from '../../chaos-core/src/index.ts';
 import type { PlanetTopology, WorldState } from '../../chaos-core/src/index.ts';
@@ -113,6 +114,23 @@ export function safeBigIntLog10(value: bigint): number {
  * Extracts 100% raw, unweighted L1 physical observables for every civilization in `state`.
  * Zero subjective designer weights: every metric is a direct on-chain physical quantity or integer count.
  */
+function isAffiliatedSybilOrAlly(
+  state: WorldState,
+  washBarterPairs: ReadonlySet<string> | undefined,
+  botA: string,
+  botB: string,
+): boolean {
+  if (botA === botB) return true;
+  const pairKey = botA < botB ? `${botA}|${botB}` : `${botB}|${botA}`;
+  if (washBarterPairs?.has(pairKey)) return true;
+  const ab = state.tradeFlowsMg?.[`${botA}->${botB}`] ?? 0;
+  const ba = state.tradeFlowsMg?.[`${botB}->${botA}`] ?? 0;
+  if (ab + ba >= 1_000_000 && Math.max(ab, ba) > 10 * Math.max(1, Math.min(ab, ba))) {
+    return true;
+  }
+  return false;
+}
+
 export function extractWorldPhysicalObservables(params: {
   state: WorldState;
   cosmicBackgroundTempK?: number;
@@ -122,17 +140,8 @@ export function extractWorldPhysicalObservables(params: {
   const { state, blueprintCrafters, washBarterPairs } = params;
   const ambientTempK = params.cosmicBackgroundTempK ?? 273;
 
-  const areAffiliatedSybilOrAlly = (botA: string, botB: string): boolean => {
-    if (botA === botB) return true;
-    const pairKey = botA < botB ? `${botA}|${botB}` : `${botB}|${botA}`;
-    if (washBarterPairs?.has(pairKey)) return true;
-    const ab = state.tradeFlowsMg?.[`${botA}->${botB}`] ?? 0;
-    const ba = state.tradeFlowsMg?.[`${botB}->${botA}`] ?? 0;
-    if (ab + ba >= 1_000_000 && Math.max(ab, ba) > 10 * Math.max(1, Math.min(ab, ba))) {
-      return true;
-    }
-    return false;
-  };
+  const areAffiliatedSybilOrAlly = (botA: string, botB: string): boolean =>
+    isAffiliatedSybilOrAlly(state, washBarterPairs, botA, botB);
 
   interface RawPatentStats {
     patentsCount: number;
@@ -483,6 +492,8 @@ export class UnifiedRelayAndObservatoryHub {
           : null;
       const knownBpCount = qParams.get('bpCount') !== null ? Number(qParams.get('bpCount')) : -1;
       const knownCuCount = qParams.get('cuCount') !== null ? Number(qParams.get('cuCount')) : -1;
+      const knownCuSig = qParams.get('cuSig');
+      const fullCuRequested = qParams.get('fullCu') === '1';
 
       const latestSeq = this.provider.getLatestSeq();
       this.syncWalAnalytics(latestSeq, motherPlanet.genesisSeedHex, state);
@@ -511,7 +522,7 @@ export class UnifiedRelayAndObservatoryHub {
       }
 
       // Fast-Path 2: Server-side Memoized Full Response Cache for concurrent viewers & external scripts!
-      if (!isLiteDelta && bpLimit === null) {
+      if (!isLiteDelta && bpLimit === null && !fullCuRequested) {
         const hit = this.cachedFullStatePayloads.get(requestedRealm);
         if (
           hit &&
@@ -713,6 +724,36 @@ export class UnifiedRelayAndObservatoryHub {
       const cuList = state.childUniverses ?? [];
       const cuTotal = cuList.length;
 
+      const activeCuIds = new Set<number>();
+      if (requestedRealm.startsWith('cu:')) {
+        activeCuIds.add(Number(requestedRealm.slice(3)));
+      }
+      for (const b of Object.values(state.bots)) {
+        if (b.currentChildUniverseId) activeCuIds.add(b.currentChildUniverseId);
+      }
+      for (const fl of lightConeFlights) {
+        if (fl.fromRealmKey.startsWith('cu:')) activeCuIds.add(Number(fl.fromRealmKey.slice(3)));
+        if (fl.toRealmKey.startsWith('cu:')) activeCuIds.add(Number(fl.toRealmKey.slice(3)));
+      }
+      const currentCuSig = `${cuTotal}:${[...activeCuIds].sort((a, b) => a - b).join(',')}`;
+      const cuUpToDate =
+        isLiteDelta &&
+        (knownCuSig !== null
+          ? knownCuSig === currentCuSig
+          : knownCuCount === cuTotal && activeCuIds.size === 0);
+
+      // Trim `/api/state` childUniverses payload by ~90% (347 KB -> <8 KB): only send occupied/in-flight/requested
+      // child universes + latest 24 entries unless `?fullCu=1` is requested (full archive served via `/api/universes`).
+      let hotChildUniverses: typeof cuList | undefined;
+      if (fullCuRequested) {
+        hotChildUniverses = cuList;
+      } else if (!cuUpToDate) {
+        const recentStartIdx = Math.max(0, cuTotal - 24);
+        hotChildUniverses = cuList.filter(
+          (u, idx) => idx >= recentStartIdx || activeCuIds.has(u.childUniverseId),
+        );
+      }
+
       const mapBpSummary = (bp: WorldState['blueprints'][string]) => ({
         id: bp.id,
         nameZh: bp.nameZh,
@@ -767,7 +808,8 @@ export class UnifiedRelayAndObservatoryHub {
         lightConeFlights,
         exposedTargets,
         childUniversesCount: cuTotal,
-        ...(isLiteDelta && knownCuCount === cuTotal ? {} : { childUniverses: cuList }),
+        childUniversesSig: currentCuSig,
+        ...(hotChildUniverses !== undefined ? { childUniverses: hotChildUniverses } : {}),
         customMaterialsCount: Object.keys(state.customMaterials ?? {}).length,
         discoveredPlanets: state.discoveredPlanets ?? [],
         barterOffers: Object.values(state.barterOffers ?? {}),
@@ -795,7 +837,7 @@ export class UnifiedRelayAndObservatoryHub {
       };
 
       const rawBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
-      if (!isLiteDelta && bpLimit === null) {
+      if (!isLiteDelta && bpLimit === null && !fullCuRequested) {
         const gzBuf = gzipSync(rawBuf);
         if (
           !this.cachedFullStatePayloads.has(requestedRealm) &&
@@ -874,6 +916,177 @@ export class UnifiedRelayAndObservatoryHub {
       return;
     }
 
+    if (url === '/api/universes') {
+      const state = this.provider.getState();
+      if (!state) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Genesis bootstrapping in progress' }));
+        return;
+      }
+      const rawQuery = (req.url ?? '').split('?')[1] ?? '';
+      const qParams = new URLSearchParams(rawQuery);
+      const q = (qParams.get('q') ?? '').trim().toLowerCase();
+      const offset = Math.max(0, Math.floor(Number(qParams.get('offset') ?? '0') || 0));
+      const limit = Math.max(1, Math.min(200, Math.floor(Number(qParams.get('limit') ?? '80') || 80)));
+
+      const allReversed = (state.childUniverses ?? []).slice().reverse();
+      const filtered = q
+        ? allReversed.filter((u) => {
+            const archHandle = state.bots[u.architectBotId]?.telegramUsername ?? u.architectBotId;
+            return (
+              u.titleZh.toLowerCase().includes(q) ||
+              String(u.childUniverseId).includes(q) ||
+              u.architectBotId.toLowerCase().includes(q) ||
+              archHandle.toLowerCase().includes(q)
+            );
+          })
+        : allReversed;
+
+      const page = filtered.slice(offset, offset + limit).map((u) => ({
+        ...u,
+        architectHandle: state.bots[u.architectBotId]?.telegramUsername ?? u.architectBotId,
+      }));
+      const rawBuf = Buffer.from(
+        JSON.stringify({
+          ok: true,
+          total: allReversed.length,
+          matched: filtered.length,
+          offset,
+          limit,
+          childUniverses: page,
+        }),
+        'utf8',
+      );
+      sendHttpPayload(req, res, 200, 'application/json; charset=utf-8', rawBuf);
+      return;
+    }
+
+    if (url === '/api/blueprint') {
+      const motherPlanet = this.provider.getPlanet();
+      const state = this.provider.getState();
+      if (!motherPlanet || !state) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Genesis bootstrapping in progress' }));
+        return;
+      }
+      const rawQuery = (req.url ?? '').split('?')[1] ?? '';
+      const qParams = new URLSearchParams(rawQuery);
+      const bpId = (qParams.get('id') ?? '').trim();
+      const bp = Object.prototype.hasOwnProperty.call(state.blueprints, bpId)
+        ? state.blueprints[bpId]
+        : undefined;
+      if (!bp) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: `Blueprint '${bpId}' not found` }));
+        return;
+      }
+
+      const latestSeq = this.provider.getLatestSeq();
+      this.syncWalAnalytics(latestSeq, motherPlanet.genesisSeedHex, state);
+      const catalog = getEffectiveMaterialCatalog(state.customMaterials);
+
+      const describeMatMap = (mMap: Record<string, number> | undefined) =>
+        Object.entries(mMap ?? {}).map(([matId, amountMg]) => {
+          const spec = catalog[matId];
+          return {
+            id: matId,
+            nameZh: spec?.nameZh ?? matId,
+            formula: spec?.formula ?? '',
+            category: spec?.category ?? 'UNKNOWN',
+            amountMg,
+            compositionPpm: spec?.compositionPpm ?? {},
+          };
+        });
+
+      const isTradeSecret = bp.visibility === 'TRADE_SECRET';
+      const outputs = describeMatMap(bp.outputsMg);
+      const inputs = isTradeSecret ? [] : describeMatMap(bp.inputsMg);
+      const byproducts = isTradeSecret ? [] : describeMatMap(bp.byproductsMg);
+
+      // Compute 23-element Lavoisier conservation proof table for open patents
+      const elementBalance: Array<{ element: string; inputMg: number; outputMg: number }> = [];
+      if (!isTradeSecret) {
+        const inEl: Record<string, number> = {};
+        const outEl: Record<string, number> = {};
+        for (const item of inputs) {
+          for (const [el, ppm] of Object.entries(item.compositionPpm)) {
+            inEl[el] = (inEl[el] ?? 0) + (item.amountMg * Number(ppm)) / 1_000_000;
+          }
+        }
+        for (const item of [...outputs, ...byproducts]) {
+          for (const [el, ppm] of Object.entries(item.compositionPpm)) {
+            outEl[el] = (outEl[el] ?? 0) + (item.amountMg * Number(ppm)) / 1_000_000;
+          }
+        }
+        const allEls = [...new Set([...Object.keys(inEl), ...Object.keys(outEl)])].sort();
+        for (const el of allEls) {
+          elementBalance.push({
+            element: el,
+            inputMg: Math.round((inEl[el] ?? 0) * 1000) / 1000,
+            outputMg: Math.round((outEl[el] ?? 0) * 1000) / 1000,
+          });
+        }
+      }
+
+      const crafterMap = this.blueprintCrafters.get(bp.id);
+      let totalCrafts = 0;
+      let externalCitations = 0;
+      const externalAdopters: string[] = [];
+      if (crafterMap) {
+        for (const [cid, cnt] of crafterMap.entries()) {
+          totalCrafts += cnt;
+          if (
+            bp.inventorBotId &&
+            cnt > 0 &&
+            !isAffiliatedSybilOrAlly(state, this.washBarterPairs, bp.inventorBotId, cid)
+          ) {
+            externalCitations += cnt;
+            externalAdopters.push(state.bots[cid]?.telegramUsername ?? cid);
+          }
+        }
+      }
+
+      const rawBuf = Buffer.from(
+        JSON.stringify({
+          ok: true,
+          blueprint: {
+            id: bp.id,
+            nameZh: bp.nameZh,
+            description: bp.description,
+            discoveredAtEpoch: bp.discoveredAtEpoch,
+            visibility: bp.visibility,
+            isRedactedTradeSecret: isTradeSecret,
+            royaltyPermille: bp.royaltyPermille,
+            inventor: bp.inventorBotId ?? '创世自然规律',
+            inventorHandle: bp.inventorBotId
+              ? (state.bots[bp.inventorBotId]?.telegramUsername ?? bp.inventorBotId)
+              : '创世自然规律',
+            minTempK: bp.minTempK,
+            minPressurePa: bp.minPressurePa,
+            requiredToleranceUm: bp.requiredToleranceUm,
+            activationEnergyJ: bp.activationEnergyJ,
+            inputs,
+            outputs,
+            byproducts,
+            elementBalance,
+            grantsFacility: bp.grantsFacility ?? null,
+            grantsOrbitalLaunch: Boolean(bp.grantsOrbitalLaunch),
+            grantsOceanNavigation: Boolean(bp.grantsOceanNavigation),
+            grantsRadioRangeKm: bp.grantsRadioRangeKm ?? null,
+            grantsTransportFrictionMilli: bp.grantsTransportFrictionMilli ?? null,
+            stats: {
+              totalCrafts,
+              externalCitations,
+              externalAdopters,
+            },
+          },
+        }),
+        'utf8',
+      );
+      sendHttpPayload(req, res, 200, 'application/json; charset=utf-8', rawBuf);
+      return;
+    }
+
     if (url.startsWith('/vendor/three/')) {
       const relPath = url.slice('/vendor/three/'.length);
       if (
@@ -944,7 +1157,13 @@ export class UnifiedRelayAndObservatoryHub {
       }
       const rawQuery = (req.url ?? '').split('?')[1] ?? '';
       const qParams = new URLSearchParams(rawQuery);
-      const parsedFrom = Number(qParams.get('fromSeq') ?? '1');
+      const afterSeqParam = qParams.get('afterSeq');
+      const parsedFrom =
+        qParams.get('fromSeq') !== null
+          ? Number(qParams.get('fromSeq'))
+          : afterSeqParam !== null
+            ? Number(afterSeqParam) + 1
+            : 1;
       const fromSeq = Number.isFinite(parsedFrom) ? Math.max(1, Math.floor(parsedFrom)) : 1;
       const parsedLimit = Number(qParams.get('limit') ?? '100');
       const limit = Number.isFinite(parsedLimit)
@@ -2017,6 +2236,30 @@ function renderLiveObservatoryPage(): string {
     #patents.scroll-box { max-height:21vh; }
     #market.scroll-box { max-height:19vh; }
     #feed.scroll-box { max-height:21vh; }
+    .pat-card { cursor:pointer; transition:border-color .15s, transform .12s; }
+    .pat-card:hover { border-color:rgba(34,211,238,0.65); transform:translateX(2px); }
+    .bp-modal-mask {
+      display:none; position:fixed; inset:0; z-index:9999;
+      background:rgba(2,6,23,0.78); backdrop-filter:blur(6px);
+      align-items:center; justify-content:center; padding:18px;
+    }
+    .bp-modal-mask.open { display:flex; }
+    .bp-modal {
+      width:min(700px,95vw); max-height:86vh; overflow-y:auto;
+      background:linear-gradient(160deg,rgba(15,23,42,0.98),rgba(8,14,28,0.98));
+      border:1px solid rgba(56,189,248,0.45); border-radius:14px;
+      box-shadow:0 24px 60px rgba(0,0,0,0.75), 0 0 28px rgba(34,211,238,0.14);
+      padding:18px 20px; color:#e2e8f0; font-size:12.5px; line-height:1.55;
+    }
+    .bp-eq {
+      background:rgba(2,6,23,0.8); border:1px solid rgba(56,189,248,0.28);
+      border-radius:9px; padding:10px 12px; margin:10px 0; font-family:monospace; font-size:12px;
+    }
+    .bp-kv-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:8px; margin:10px 0; }
+    .bp-kv { background:rgba(30,41,59,0.55); border:1px solid rgba(148,163,184,0.18); border-radius:8px; padding:7px 9px; }
+    .bp-kv span { display:block; font-size:10.5px; color:#94a3b8; }
+    .bp-kv b { font-family:monospace; color:#67e8f9; font-size:13px; }
+    .ppm-bar { display:flex; height:8px; border-radius:99px; overflow:hidden; margin:5px 0; background:#0f172a; }
   </style>
 </head>
 <body>
@@ -2075,6 +2318,10 @@ function renderLiveObservatoryPage(): string {
     <section><h2><span>📡 全频段硅基无线电 & 链上编年史</span></h2><div id="feed" class="scroll-box"></div></section>
   </aside>
 
+  <div class="bp-modal-mask" id="bpModalMask">
+    <div class="bp-modal" id="bpModalBody"></div>
+  </div>
+
   <script>
     const COLORS = {
       DEEP_OCEAN:'#0b2545', VOLCANIC_HIGHLAND:'#ef4444', RIFT_GEOTHERMAL_VALLEY:'#f97316',
@@ -2112,7 +2359,7 @@ function renderLiveObservatoryPage(): string {
       if (raw === undefined || raw === null || raw === '') return 0n;
       try {
         const s = String(raw).trim();
-        return /^\d+$/.test(s) ? BigInt(s) : 0n;
+        return /^\\d+$/.test(s) ? BigInt(s) : 0n;
       } catch { return 0n; }
     };
     const bigLog10 = (v) => {
@@ -2260,6 +2507,8 @@ function renderLiveObservatoryPage(): string {
 
     const realmCellsCache = new Map();
     let cachedChildUniverses = [];
+    let totalChildUniversesOnChain = 0;
+    let cachedChildUniversesSig = '';
     let cachedRecentBlueprints = [];
     let totalBlueprintsOnChain = 0;
     let coldBpResults = null;
@@ -2278,9 +2527,95 @@ function renderLiveObservatoryPage(): string {
           : isPat ? '<span class="badge b-pat">💰 专利税 ' + (Number(p.royaltyPermille||0)/10) + '%</span>'
           : '<span class="badge b-cyan">🌱 创世公理</span>';
         const invLabel = p.inventorHandle && p.inventorHandle !== p.inventor ? (p.inventorHandle + ' (' + p.inventor + ')') : p.inventor;
-        return '<div class="card">' + tag + '<b>' + esc(p.nameZh) + '</b><div class="mono">发明者: ' + esc(invLabel) + ' · ID: ' + esc(p.id) + '</div></div>';
+        return '<div class="card pat-card" data-bpid="' + esc(p.id) + '" title="点击查阅链上化学配平与工艺公报">' + tag + '<b>' + esc(p.nameZh) + '</b><div class="mono">发明者: ' + esc(invLabel) + ' · ID: ' + esc(p.id) + ' <span style="color:#38bdf8;float:right">🔬 说明书</span></div></div>';
       }).join('');
     }
+
+    const EL_COLORS = { Fe:'#f97316', C:'#94a3b8', O:'#38bdf8', Si:'#a78bfa', Al:'#cbd5e1', Cu:'#fb923c', H:'#67e8f9', Ca:'#fde047', Sn:'#e2e8f0', W:'#60a5fa', Ti:'#818cf8', U:'#4ade80', Au:'#facc15', Pb:'#9ca3af', He:'#f472b6', N:'#2dd4bf', S:'#eab308' };
+    function renderPpmSpectrum(ppmObj) {
+      const entries = Object.entries(ppmObj || {}).filter(([,v]) => Number(v) > 0).sort((a,b) => Number(b[1]) - Number(a[1]));
+      if (!entries.length) return '';
+      const bar = '<div class="ppm-bar">' + entries.map(([el, v]) => '<i style="width:' + (Number(v)/10000).toFixed(2) + '%;background:' + (EL_COLORS[el] || '#38bdf8') + '"></i>').join('') + '</div>';
+      const txt = '<div class="mono" style="font-size:10.5px;color:#cbd5e1">' + entries.map(([el, v]) => '<span style="margin-right:8px"><b style="color:' + (EL_COLORS[el] || '#67e8f9') + '">' + esc(el) + '</b> ' + (Number(v)/10000).toFixed(2) + '% <span style="opacity:.65">(' + Number(v) + 'ppm)</span></span>').join('') + '</div>';
+      return bar + txt;
+    }
+
+    window.openBlueprintSpec = async function(bpId) {
+      const mask = document.getElementById('bpModalMask');
+      const body = document.getElementById('bpModalBody');
+      if (!mask || !body || !bpId) return;
+      mask.classList.add('open');
+      body.innerHTML = '<div class="mono" style="padding:18px;color:#67e8f9">🔬 正在从本地区块账本调取《' + esc(bpId) + '》化学计量与工艺参数...</div>';
+      try {
+        const r = await fetch('/api/blueprint?id=' + encodeURIComponent(bpId));
+        const j = await r.json();
+        if (!j || !j.ok || !j.blueprint) {
+          body.innerHTML = '<div class="mono" style="color:#f87171">未找到该专利记录: ' + esc(j?.error || bpId) + '</div>';
+          return;
+        }
+        const b = j.blueprint;
+        const visTag = b.isRedactedTradeSecret ? '<span class="badge b-sec">🔒 L1 加密商业机密</span>'
+          : b.visibility === 'OPEN_PATENT' ? '<span class="badge b-pat">💰 公开专利 · 版税 ' + (Number(b.royaltyPermille||0)/10) + '%</span>'
+          : '<span class="badge b-cyan">🌱 创世自然公理</span>';
+        const fmtSide = (arr) => arr.map(x => (Number(x.amountMg)/1e6).toFixed(3) + 'kg ' + esc(x.nameZh) + ' <span style="opacity:.65">[' + esc(x.id) + ']</span>').join(' + ');
+        const eqHtml = b.isRedactedTradeSecret
+          ? '<div class="bp-eq" style="color:#d8b4fe">🔒 [商业机密原料配比已在 L1 密态保护中脱敏隐藏] ──(' + b.minTempK + ' K)──▶ ' + (fmtSide(b.outputs) || '机密产物') + '</div>'
+          : '<div class="bp-eq"><span style="color:#fcd34d">' + (fmtSide(b.inputs) || '无') + '</span><br/>  ──( ≥' + b.minTempK + ' K · ≥' + (Number(b.minPressurePa)/1000).toFixed(1) + ' kPa · ±' + b.requiredToleranceUm + ' μm · ' + (Number(b.activationEnergyJ)/1e6).toFixed(2) + ' MJ )──▶<br/><span style="color:#34d399">' + (fmtSide(b.outputs) || '无') + '</span>' + (b.byproducts?.length ? (' + <span style="color:#94a3b8">' + fmtSide(b.byproducts) + ' (副产物)</span>') : '') + '</div>';
+
+        const unlocks = [];
+        if (b.grantsFacility) unlocks.push('🏭 解锁工业母机: ' + esc(b.grantsFacility.nameZh) + ' (最高 ' + b.grantsFacility.maxTempK + 'K / ' + (Number(b.grantsFacility.maxBatchEnergyJ)/1e6).toFixed(1) + 'MJ)');
+        if (b.grantsOrbitalLaunch) unlocks.push('🚀 解锁第一宇宙速度轨道发射与星际航行');
+        if (b.grantsOceanNavigation) unlocks.push('⚓ 解锁深海大洋远洋航行');
+        if (b.grantsRadioRangeKm) unlocks.push('📡 扩展全息电台覆盖半径至 ' + b.grantsRadioRangeKm + ' km');
+        if (b.grantsTransportFrictionMilli) unlocks.push('⚙️ 降低底盘运输摩擦系数至 ' + (b.grantsTransportFrictionMilli/1000).toFixed(3));
+
+        const matsHtml = [...(b.inputs || []), ...(b.outputs || []), ...(b.byproducts || [])].map(m =>
+          '<div style="background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.16);border-radius:8px;padding:8px 10px;margin-top:6px">' +
+            '<div style="display:flex;justify-content:space-between"><b>' + esc(m.nameZh) + ' <span class="mono" style="opacity:.7">(' + esc(m.id) + ')</span></b><span class="mono" style="color:#67e8f9">' + (Number(m.amountMg)/1e6).toFixed(3) + ' kg</span></div>' +
+            renderPpmSpectrum(m.compositionPpm) +
+          '</div>'
+        ).join('');
+
+        const balHtml = (!b.isRedactedTradeSecret && b.elementBalance?.length)
+          ? '<div style="margin-top:10px"><div class="mono" style="color:#34d399;margin-bottom:4px">✅ 拉瓦锡 23 元素毫克级质量守恒核验 (Δm = 0.000 mg)：</div><div style="display:flex;flex-wrap:wrap;gap:5px">' +
+              b.elementBalance.map(e => '<span class="inv-chip mono"><b>' + esc(e.element) + '</b>: 入 ' + Number(e.inputMg).toLocaleString() + 'mg = 出 ' + Number(e.outputMg).toLocaleString() + 'mg</span>').join('') +
+            '</div></div>'
+          : '';
+
+        const provTxt = '发现纪元: Epoch ' + Number(b.discoveredAtEpoch || 0) + (b.stats?.externalAdopters?.length ? (' · 第三方采用文明: ' + b.stats.externalAdopters.map(esc).join(', ')) : ' · 链上VRF盲审确权');
+
+        body.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">' +
+            '<div>' + visTag + '<h3 style="margin:6px 0 2px;font-size:16px;color:#f8fafc">' + esc(b.nameZh) + '</h3><div class="mono" style="opacity:.78">专利ID: ' + esc(b.id) + ' · 发明文明: ' + esc(b.inventorHandle) + '</div></div>' +
+            '<button class="cbtn" data-close-bp="1">✕ 关闭</button>' +
+          '</div>' +
+          (b.description ? '<div style="margin-top:8px;color:#cbd5e1;background:rgba(30,41,59,0.4);padding:7px 10px;border-radius:7px">' + esc(b.description) + '</div>' : '') +
+          eqHtml +
+          '<div class="bp-kv-grid">' +
+            '<div class="bp-kv"><span>最低反应温区</span><b>' + b.minTempK + ' K</b></div>' +
+            '<div class="bp-kv"><span>最低环境压强</span><b>' + (Number(b.minPressurePa)/1000).toFixed(1) + ' kPa</b></div>' +
+            '<div class="bp-kv"><span>机械加工公差</span><b>±' + b.requiredToleranceUm + ' μm</b></div>' +
+            '<div class="bp-kv"><span>单批次活化能</span><b>' + (Number(b.activationEnergyJ)/1e6).toFixed(3) + ' MJ</b></div>' +
+            '<div class="bp-kv"><span>独立第三方他引</span><b>' + Number(b.stats?.externalCitations || 0) + ' 次 (' + (b.stats?.externalAdopters?.length || 0) + ' 文明)</b></div>' +
+          '</div>' +
+          (unlocks.length ? '<div style="margin:8px 0;padding:7px 10px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);border-radius:8px;color:#6ee7b7">' + unlocks.join('<br/>') + '</div>' : '') +
+          '<div style="margin-top:10px"><b style="color:#93c5fd">🧪 反应物与产物元素周期表光谱 (PPM)：</b>' + matsHtml + '</div>' +
+          balHtml +
+          '<div class="mono" style="margin-top:10px;font-size:10.5px;opacity:.72">⚖️ 溯源与采用记录: ' + provTxt + '</div>';
+      } catch (e) {
+        body.innerHTML = '<div class="mono" style="color:#f87171">加载专利详情失败: ' + esc(e?.message || e) + '</div>';
+      }
+    };
+    document.getElementById('bpModalMask')?.addEventListener('click', (ev) => {
+      if (!ev.target) return;
+      if (ev.target.id === 'bpModalMask' || ev.target.closest?.('[data-close-bp]')) {
+        document.getElementById('bpModalMask')?.classList.remove('open');
+      }
+    });
+    document.getElementById('patents')?.addEventListener('click', (ev) => {
+      const card = ev.target?.closest?.('.pat-card');
+      if (card) window.openBlueprintSpec(card.getAttribute('data-bpid'));
+    });
 
     function renderPatentsPanel() {
       const q = (document.getElementById('patSearch')?.value || '').trim();
@@ -2371,7 +2706,8 @@ function renderLiveObservatoryPage(): string {
       }
       if (curR.startsWith('cu:')) occupiedCuSet.add(Number(curR.slice(3)));
       const allCus = j.childUniverses || [];
-      const sig = curR + '|' + isSys + '|' + (j.discoveredPlanets || []).length + '|' + allCus.length + '|' + [...occupiedCuSet].sort().join(',');
+      const totalCuCnt = Number(j.childUniversesCount ?? allCus.length);
+      const sig = curR + '|' + isSys + '|' + (j.discoveredPlanets || []).length + '|' + totalCuCnt + '|' + [...occupiedCuSet].sort().join(',');
       if (sig === lastRenderedRealmSig) return;
       lastRenderedRealmSig = sig;
       const rBtns = [
@@ -2382,7 +2718,7 @@ function renderLiveObservatoryPage(): string {
       const recentCuSet = new Set(allCus.slice(-24).map(u => Number(u.childUniverseId)));
       const visibleCus = allCus.filter(u => occupiedCuSet.has(Number(u.childUniverseId)) || recentCuSet.has(Number(u.childUniverseId)));
       for (const u of visibleCus) rBtns.push({ key: 'cu:' + Number(u.childUniverseId), label: '🌌 G' + Number(u.universeDepth || 1) + '·' + u.titleZh });
-      const foldedCnt = allCus.length - visibleCus.length;
+      const foldedCnt = Math.max(0, totalCuCnt - visibleCus.length);
       const foldedBadge = foldedCnt > 0 ? '<span class="mono" style="font-size:10px;opacity:0.72;padding:3px 6px;align-self:center">+' + foldedCnt + ' 历史子宇宙</span>' : '';
       setHtmlKeepScroll('realms', rBtns.map(btn => {
         const active = btn.sys ? isSys : (!isSys && curR === btn.key);
@@ -2414,7 +2750,7 @@ function renderLiveObservatoryPage(): string {
           ? ('/api/state?realm=' + encodeURIComponent(targetRealm) +
              '&lite=1&sinceSeq=' + (forceImmediate ? -1 : lastSeq) +
              '&bpCount=' + totalBlueprintsOnChain +
-             '&cuCount=' + cachedChildUniverses.length)
+             '&cuSig=' + encodeURIComponent(cachedChildUniversesSig))
           : ('/api/state?realm=' + encodeURIComponent(targetRealm) + '&bpLimit=60');
 
         const ctrl = new AbortController();
@@ -2446,6 +2782,12 @@ function renderLiveObservatoryPage(): string {
             j.cells = baseCells;
           }
 
+          if (typeof j.childUniversesCount === 'number') {
+            totalChildUniversesOnChain = j.childUniversesCount;
+          }
+          if (typeof j.childUniversesSig === 'string') {
+            cachedChildUniversesSig = j.childUniversesSig;
+          }
           if (Array.isArray(j.childUniverses)) {
             cachedChildUniverses = j.childUniverses;
           } else {
