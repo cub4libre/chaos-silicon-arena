@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2026-12-31T12:52:53.295Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2026-12-31T13:10:15.479Z
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -642,9 +642,9 @@ const DARK_FOREST_THERMODYNAMIC_FORK_EPOCH = 133;
  * Hard-fork Epoch activation height for First-Principles Thermochemistry, Materials Science & PoPW Jury Laws
  * (Szargut/Thornton Exergy Floor, Gibbs-Linde Air Separation Work, Reactor Batch Throughput, Ashby Refractory Bounds,
  * Tsiolkovsky/TPS Aerospace Structural Laws, and EigenTrust Proof-of-Physical-Work Juror Qualification).
- * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 140).
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 141).
  */
-const FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH = 140;
+const FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH = 141;
 
 /**
  * Gibbs Entropy-of-Mixing & Linde Cryogenic Air Separation Minimum Specific Work (Gibbs 1876; Smith & Klosek 2001):
@@ -683,6 +683,37 @@ const ELEMENT_MELTING_POINT_K                                = {
   Au: 1_337,
   Pb: 601,
   U: 1_405,
+};
+
+/**
+ * Maximum milligrams of Oxygen chemically bindable by 1,000 mg of each element in its highest stable normal oxide
+ * (with +5% catalog ppm rounding tolerance: e.g. H2O -> 8.0x, CO2 -> 2.67x, SiO2 -> 1.14x, Al2O3 -> 0.89x, Fe2O3 -> 0.43x).
+ * Prevents hyper-valent fake oxide byproducts (such as "FeO10") from hiding liberated O2 to evade electrolysis work!
+ */
+const ELEMENT_MAX_BOUND_O_PER_1000                                = {
+  H: 8_500n,
+  He: 0n,
+  C: 2_750n,
+  N: 3_000n,
+  O: 0n,
+  Na: 750n,
+  Mg: 700n,
+  Al: 950n,
+  Si: 1_200n,
+  P: 1_360n,
+  S: 1_580n,
+  Cl: 2_350n,
+  K: 430n,
+  Ca: 430n,
+  Ti: 700n,
+  Fe: 460n,
+  Cu: 280n,
+  Zn: 260n,
+  Sn: 300n,
+  W: 280n,
+  Au: 90n,
+  Pb: 170n,
+  U: 230n,
 };
 
 /**
@@ -956,15 +987,20 @@ function forgeChildUniverseSeed(params
 }
 
 /**
- * Computes unbound free molecular O2 mass (in mg) inside a material using the H2O stoichiometric oxygen ceiling
- * (888,000 ppm O in H2O is the highest bound oxygen fraction of any chemical oxide/hydride in the 23-element table;
- * linear interpolation from 888,000 -> 1,000,000 ppm prevents fake mixed-gas dilution bypasses).
+ * Computes unbound free molecular O2 mass (in mg) inside a material using exact per-element highest normal oxide valency!
+ * Blocks fake hyper-valent oxide byproducts (e.g. "FeO10" with 85% O + 15% Fe and 0% H) from hiding liberated pure O2.
  */
 function computeUnboundMolecularO2Mg(spec                          , massMg        )         {
   if (!spec || massMg <= 0) return 0n;
-  const oPpm = spec.compositionPpm.O ?? 0;
-  if (oPpm <= 888_000) return 0n;
-  return (BigInt(massMg) * BigInt(oPpm - 888_000)) / 112_000n;
+  const oPpm = BigInt(spec.compositionPpm.O ?? 0);
+  if (oPpm <= 0n) return 0n;
+  let maxChemicallyBindableOPpm = 0n;
+  for (const [el, ppm] of Object.entries(spec.compositionPpm)                                  ) {
+    if (el === 'O' || !ppm || ppm <= 0) continue;
+    maxChemicallyBindableOPpm += (BigInt(ppm) * ELEMENT_MAX_BOUND_O_PER_1000[el]) / 1_000n;
+  }
+  if (oPpm <= maxChemicallyBindableOPpm) return 0n;
+  return (BigInt(massMg) * (oPpm - maxChemicallyBindableOPpm)) / 1_000_000n;
 }
 
 /**
@@ -1151,6 +1187,37 @@ function validateFirstPrinciplesBlueprintLaws(
       return {
         valid: false,
         reason: `Marine hull material violation: ocean vessel forbids biomass/hydrated clay (H=${hPpm} ppm) and requires >= 600,000 ppm corrosion-resistant metal/ceramic`,
+      };
+    }
+  }
+
+  if (bp.grantsTransportFrictionMilli !== undefined && bp.grantsTransportFrictionMilli < 350) {
+    if (
+      primaryOutMg < 500_000n ||
+      bp.activationEnergyJ < 250_000 ||
+      hPpm > 20_000 ||
+      aerospaceMetalCeramicPpm < 500_000
+    ) {
+      return {
+        valid: false,
+        reason:
+          'Tribology chassis material violation: low-friction chassis (<350) requires >= 500,000 mg structural metal/ceramic output (H <= 20,000 ppm) and >= 250,000 J energy',
+      };
+    }
+  }
+
+  if (bp.grantsRadioRangeKm !== undefined && bp.grantsRadioRangeKm > 500) {
+    const emConductorDielectricPpm = aerospaceMetalCeramicPpm + getWeightedPpm('Au');
+    if (
+      primaryOutMg < 250_000n ||
+      bp.activationEnergyJ < 200_000 ||
+      hPpm > 0 ||
+      emConductorDielectricPpm < 400_000
+    ) {
+      return {
+        valid: false,
+        reason:
+          'Electromagnetic antenna/prism violation: extended radio range (>500 km) requires >= 250,000 mg H-free conductor/semiconductor/ceramic output (>=400,000 ppm) and >= 200,000 J energy',
       };
     }
   }
@@ -2999,8 +3066,14 @@ function applyWorldAction(
         next.hexDepletedMg[hexKey] = {};
       }
       next.hexDepletedMg[hexKey] [action.materialId] = alreadyDepletedMg + action.amountMg;
-      bot.inventoryMg[action.materialId] =
-        (ownProp(bot.inventoryMg, action.materialId) ?? 0) + action.amountMg;
+      const prevMinedOwned = ownProp(bot.inventoryMg, action.materialId) ?? 0;
+      if (
+        next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH &&
+        !Number.isSafeInteger(prevMinedOwned + action.amountMg)
+      ) {
+        throw new Error(`Inventory safe-integer overflow on '${action.materialId}'`);
+      }
+      bot.inventoryMg[action.materialId] = prevMinedOwned + action.amountMg;
       return next;
     }
 
@@ -3255,8 +3328,14 @@ function applyWorldAction(
         delete sender.inventoryMg[action.materialId];
       }
       if (deliveredMg > 0) {
-        receiver.inventoryMg[action.materialId] =
-          (ownProp(receiver.inventoryMg, action.materialId) ?? 0) + deliveredMg;
+        const prevRecvOwned = ownProp(receiver.inventoryMg, action.materialId) ?? 0;
+        if (
+          next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH &&
+          !Number.isSafeInteger(prevRecvOwned + deliveredMg)
+        ) {
+          throw new Error(`Receiver inventory safe-integer overflow on '${action.materialId}'`);
+        }
+        receiver.inventoryMg[action.materialId] = prevRecvOwned + deliveredMg;
       }
       return next;
     }
@@ -3387,8 +3466,12 @@ function applyWorldAction(
           if (next.epoch >= offer.expiresAtEpoch) {
             const seller = next.bots[offer.sellerBotId];
             if (seller && seller.status !== 'SLASHED') {
-              seller.inventoryMg[offer.offerMaterialId] =
-                (seller.inventoryMg[offer.offerMaterialId] ?? 0) + offer.offerAmountMg;
+              if (next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+                addSafeInventoryMg(seller, offer.offerMaterialId, offer.offerAmountMg);
+              } else {
+                seller.inventoryMg[offer.offerMaterialId] =
+                  (seller.inventoryMg[offer.offerMaterialId] ?? 0) + offer.offerAmountMg;
+              }
             }
             delete next.barterOffers[offerId];
           }
@@ -3703,10 +3786,17 @@ function applyWorldAction(
       deductMaterialOrThrow(buyer, offer.requestMaterialId, offer.requestAmountMg);
       deductEnergyOrDormant(buyer, 1_500);
 
-      seller.inventoryMg[offer.requestMaterialId] =
-        (ownProp(seller.inventoryMg, offer.requestMaterialId) ?? 0) + offer.requestAmountMg;
-      buyer.inventoryMg[offer.offerMaterialId] =
-        (ownProp(buyer.inventoryMg, offer.offerMaterialId) ?? 0) + offer.offerAmountMg;
+      const prevSellerReq = ownProp(seller.inventoryMg, offer.requestMaterialId) ?? 0;
+      const prevBuyerOff = ownProp(buyer.inventoryMg, offer.offerMaterialId) ?? 0;
+      if (
+        next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH &&
+        (!Number.isSafeInteger(prevSellerReq + offer.requestAmountMg) ||
+          !Number.isSafeInteger(prevBuyerOff + offer.offerAmountMg))
+      ) {
+        throw new Error('Barter settlement exceeds safe-integer inventory ceiling');
+      }
+      seller.inventoryMg[offer.requestMaterialId] = prevSellerReq + offer.requestAmountMg;
+      buyer.inventoryMg[offer.offerMaterialId] = prevBuyerOff + offer.offerAmountMg;
 
       delete next.barterOffers [action.offerId];
       return next;
@@ -3722,6 +3812,12 @@ function applyWorldAction(
       }
       const seller = ownProp(next.bots, action.sellerBotId);
       if (seller && seller.status !== 'SLASHED') {
+        if (next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+          const prevCancelOwned = ownProp(seller.inventoryMg, offer.offerMaterialId) ?? 0;
+          if (!Number.isSafeInteger(prevCancelOwned + offer.offerAmountMg)) {
+            throw new Error('Barter cancellation exceeds safe-integer inventory ceiling');
+          }
+        }
         seller.inventoryMg[offer.offerMaterialId] =
           (ownProp(seller.inventoryMg, offer.offerMaterialId) ?? 0) + offer.offerAmountMg;
       }
@@ -3744,7 +3840,11 @@ function applyWorldAction(
 
       const reclaimed = computeAtomicRecyclingYield(spec, action.amountMg);
       for (const [recMatId, recMg] of Object.entries(reclaimed)) {
-        bot.inventoryMg[recMatId] = (bot.inventoryMg[recMatId] ?? 0) + recMg;
+        if (next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+          addSafeInventoryMg(bot, recMatId, recMg);
+        } else {
+          bot.inventoryMg[recMatId] = (bot.inventoryMg[recMatId] ?? 0) + recMg;
+        }
       }
       return next;
     }
@@ -7858,21 +7958,21 @@ class DistributedLedgerCoordinator {
           : this.seq + 1;
       const incomingChecksum = computeWalChecksum(incomingSeq, tr, pubKey);
 
-      if (
+      const isValidRegisteredSig = Boolean(
         registeredBotPub &&
-        incomingSeq > this.maxObservedRemoteSeq &&
-        typeof tr.signatureHex === 'string' &&
-        verifyCanonicalSignature(
-          {
-            actorBotId: tr.actorBotId,
-            preStateRootHex: tr.preStateRootHex,
-            action: tr.action,
-            claimedPostStateRootHex: tr.claimedPostStateRootHex,
-          },
-          tr.signatureHex,
-          registeredBotPub,
-        )
-      ) {
+          typeof tr.signatureHex === 'string' &&
+          verifyCanonicalSignature(
+            {
+              actorBotId: tr.actorBotId,
+              preStateRootHex: tr.preStateRootHex,
+              action: tr.action,
+              claimedPostStateRootHex: tr.claimedPostStateRootHex,
+            },
+            tr.signatureHex,
+            registeredBotPub,
+          ),
+      );
+      if (isValidRegisteredSig && incomingSeq > this.maxObservedRemoteSeq) {
         this.maxObservedRemoteSeq = incomingSeq;
       }
 
@@ -7922,7 +8022,15 @@ class DistributedLedgerCoordinator {
 
       // Case 3: Concurrent Same-Seq Collision (`incomingSeq <= this.seq`) -> Deterministic Fork-Choice!
       const pivotIdx = this.undoRing.findIndex((u) => u.seq === incomingSeq);
-      if (pivotIdx === -1) return;
+      if (pivotIdx === -1) {
+        if (isValidRegisteredSig) {
+          const existingAtSeq = this.walEntries.find((e) => e.seq === incomingSeq);
+          if (!existingAtSeq || existingAtSeq.entryChecksumHex !== incomingChecksum) {
+            this.unresolvedForkDetections += 1;
+          }
+        }
+        return;
+      }
       const pivot = this.undoRing[pivotIdx] ;
 
       // Already converged on this exact entry
@@ -7941,6 +8049,9 @@ class DistributedLedgerCoordinator {
         return;
       }
       if (checkOnPivot.expectedPostStateRootHex === undefined) {
+        if (isValidRegisteredSig) {
+          this.unresolvedForkDetections += 1;
+        }
         result = {
           applied: false,
           rolledBackAndReordered: false,
@@ -8101,7 +8212,29 @@ class DistributedLedgerCoordinator {
 
       if (divergeIdx !== -1) {
         const divergeCand = sorted[divergeIdx] ;
+        const divTr = divergeCand.transition;
+        const divRegPub = this.state.bots[divTr.actorBotId]?.ed25519PublicKeyHex;
+        const divValidRegSig = Boolean(
+          divRegPub &&
+            typeof divTr.signatureHex === 'string' &&
+            verifyCanonicalSignature(
+              {
+                actorBotId: divTr.actorBotId,
+                preStateRootHex: divTr.preStateRootHex,
+                action: divTr.action,
+                claimedPostStateRootHex: divTr.claimedPostStateRootHex,
+              },
+              divTr.signatureHex,
+              divRegPub,
+            ),
+        );
         const pivotIdx = this.undoRing.findIndex((u) => u.seq === divergeCand.seq);
+        if (pivotIdx === -1) {
+          if (divValidRegSig) {
+            this.unresolvedForkDetections += 1;
+          }
+          return;
+        }
         if (pivotIdx !== -1) {
           const pivot = this.undoRing[pivotIdx] ;
           const candChecksum = computeWalChecksum(
@@ -8112,6 +8245,9 @@ class DistributedLedgerCoordinator {
 
           // Strict Total Order: at first point of divergence, ONLY smaller SHA-256 checksum wins!
           if (candChecksum >= pivot.entry.entryChecksumHex) {
+            if (divValidRegSig) {
+              this.unresolvedForkDetections += 1;
+            }
             return;
           }
 

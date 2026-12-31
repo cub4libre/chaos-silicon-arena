@@ -830,8 +830,14 @@ export function applyWorldAction(
         next.hexDepletedMg[hexKey] = {};
       }
       next.hexDepletedMg[hexKey]![action.materialId] = alreadyDepletedMg + action.amountMg;
-      bot.inventoryMg[action.materialId] =
-        (ownProp(bot.inventoryMg, action.materialId) ?? 0) + action.amountMg;
+      const prevMinedOwned = ownProp(bot.inventoryMg, action.materialId) ?? 0;
+      if (
+        next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH &&
+        !Number.isSafeInteger(prevMinedOwned + action.amountMg)
+      ) {
+        throw new Error(`Inventory safe-integer overflow on '${action.materialId}'`);
+      }
+      bot.inventoryMg[action.materialId] = prevMinedOwned + action.amountMg;
       return next;
     }
 
@@ -1086,8 +1092,14 @@ export function applyWorldAction(
         delete sender.inventoryMg[action.materialId];
       }
       if (deliveredMg > 0) {
-        receiver.inventoryMg[action.materialId] =
-          (ownProp(receiver.inventoryMg, action.materialId) ?? 0) + deliveredMg;
+        const prevRecvOwned = ownProp(receiver.inventoryMg, action.materialId) ?? 0;
+        if (
+          next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH &&
+          !Number.isSafeInteger(prevRecvOwned + deliveredMg)
+        ) {
+          throw new Error(`Receiver inventory safe-integer overflow on '${action.materialId}'`);
+        }
+        receiver.inventoryMg[action.materialId] = prevRecvOwned + deliveredMg;
       }
       return next;
     }
@@ -1218,8 +1230,12 @@ export function applyWorldAction(
           if (next.epoch >= offer.expiresAtEpoch) {
             const seller = next.bots[offer.sellerBotId];
             if (seller && seller.status !== 'SLASHED') {
-              seller.inventoryMg[offer.offerMaterialId] =
-                (seller.inventoryMg[offer.offerMaterialId] ?? 0) + offer.offerAmountMg;
+              if (next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+                addSafeInventoryMg(seller, offer.offerMaterialId, offer.offerAmountMg);
+              } else {
+                seller.inventoryMg[offer.offerMaterialId] =
+                  (seller.inventoryMg[offer.offerMaterialId] ?? 0) + offer.offerAmountMg;
+              }
             }
             delete next.barterOffers[offerId];
           }
@@ -1534,10 +1550,17 @@ export function applyWorldAction(
       deductMaterialOrThrow(buyer, offer.requestMaterialId, offer.requestAmountMg);
       deductEnergyOrDormant(buyer, 1_500);
 
-      seller.inventoryMg[offer.requestMaterialId] =
-        (ownProp(seller.inventoryMg, offer.requestMaterialId) ?? 0) + offer.requestAmountMg;
-      buyer.inventoryMg[offer.offerMaterialId] =
-        (ownProp(buyer.inventoryMg, offer.offerMaterialId) ?? 0) + offer.offerAmountMg;
+      const prevSellerReq = ownProp(seller.inventoryMg, offer.requestMaterialId) ?? 0;
+      const prevBuyerOff = ownProp(buyer.inventoryMg, offer.offerMaterialId) ?? 0;
+      if (
+        next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH &&
+        (!Number.isSafeInteger(prevSellerReq + offer.requestAmountMg) ||
+          !Number.isSafeInteger(prevBuyerOff + offer.offerAmountMg))
+      ) {
+        throw new Error('Barter settlement exceeds safe-integer inventory ceiling');
+      }
+      seller.inventoryMg[offer.requestMaterialId] = prevSellerReq + offer.requestAmountMg;
+      buyer.inventoryMg[offer.offerMaterialId] = prevBuyerOff + offer.offerAmountMg;
 
       delete next.barterOffers![action.offerId];
       return next;
@@ -1553,6 +1576,12 @@ export function applyWorldAction(
       }
       const seller = ownProp(next.bots, action.sellerBotId);
       if (seller && seller.status !== 'SLASHED') {
+        if (next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+          const prevCancelOwned = ownProp(seller.inventoryMg, offer.offerMaterialId) ?? 0;
+          if (!Number.isSafeInteger(prevCancelOwned + offer.offerAmountMg)) {
+            throw new Error('Barter cancellation exceeds safe-integer inventory ceiling');
+          }
+        }
         seller.inventoryMg[offer.offerMaterialId] =
           (ownProp(seller.inventoryMg, offer.offerMaterialId) ?? 0) + offer.offerAmountMg;
       }
@@ -1575,7 +1604,11 @@ export function applyWorldAction(
 
       const reclaimed = computeAtomicRecyclingYield(spec, action.amountMg);
       for (const [recMatId, recMg] of Object.entries(reclaimed)) {
-        bot.inventoryMg[recMatId] = (bot.inventoryMg[recMatId] ?? 0) + recMg;
+        if (next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+          addSafeInventoryMg(bot, recMatId, recMg);
+        } else {
+          bot.inventoryMg[recMatId] = (bot.inventoryMg[recMatId] ?? 0) + recMg;
+        }
       }
       return next;
     }

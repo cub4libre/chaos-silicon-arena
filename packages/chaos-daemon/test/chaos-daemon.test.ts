@@ -2748,13 +2748,39 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       });
       assert.equal(ledgerA.getUnresolvedForkCount(), 1);
 
-      // 4. Adopting verified canonical snapshot resets unresolvedForkCount and converges root (even at equal seq with forceRealign)
+      // 4. Even when local orphaned fork ran AHEAD of canonical Hub (e.g. seq=4 > incoming seq=2),
+      // Case 3 conflicting root MUST still increment unresolvedForkCount, and forceRealign MUST roll back to seq=2!
+      await ledgerA.commitLocalAction(idA, {
+        type: 'SPEAK_TELEGRAM',
+        botId: idA.botId,
+        utf8ByteLength: 10,
+      });
+      await ledgerA.commitLocalAction(idA, {
+        type: 'SPEAK_TELEGRAM',
+        botId: idA.botId,
+        utf8ByteLength: 12,
+      });
+      assert.equal(ledgerA.getSeq(), 4);
+      const beforeCase3Forks = ledgerA.getUnresolvedForkCount();
+      await ledgerA.ingestRemoteTransition({
+        seq: 2,
+        transition: { ...validAheadUnsigned, signatureHex: validAheadSig },
+        actorPublicKeyDerHex: idB.publicKeyDerHex,
+      });
+      assert.equal(
+        ledgerA.getUnresolvedForkCount(),
+        beforeCase3Forks + 1,
+        'Ahead-of-Hub local fork receiving conflicting Case-3 transition MUST increment unresolvedForkCount!',
+      );
+
+      // 5. Adopting verified canonical snapshot with forceRealign=true rolls back ahead-of-Hub seq=4 -> seq=2 cleanly!
       await ledgerA.adoptVerifiedSnapshot({
         snapshotSeq: 2,
         snapshotState: canonicalState,
         pubKeyDirectory: Object.fromEntries(pubKeys.entries()),
         forceRealign: true,
       });
+      assert.equal(ledgerA.getSeq(), 2);
       assert.equal(ledgerA.getUnresolvedForkCount(), 0);
       assert.equal(ledgerA.getWorldStateRoot(), computeWorldStateRoot(canonicalState));
     } finally {

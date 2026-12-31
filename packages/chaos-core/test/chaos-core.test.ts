@@ -1629,5 +1629,158 @@ describe('CHAOS Core — Phase 1 Deterministic Genesis & Physics Engine', () => 
       BigInt(state.bots['physicist']!.stellarEnergyReserveJ!) +
       BigInt(state.bots['physicist']!.energyJ);
     assert.equal(totalBeforeElectrolysis - totalAfterElectrolysis, 3_937_860n);
+
+    // 7. Hyper-Valent Fake Oxide Byproduct ("FeO10": 15% Fe + 85% O, 0% H) MUST NOT bypass de-oxidation Gibbs work!
+    state.bots['physicist']!.inventoryMg['hematite_ore'] = 1_000_000;
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_JURY_BLUEPRINT',
+      blueprint: {
+        id: 'hyper_valent_fake_oxide_bypass_attempt',
+        nameZh: '虚构超价十氧化铁伪装尾气测试',
+        description: '试图将游离氧藏进不含氢的85%高氧假废渣逃避电解电费',
+        newMaterials: [
+          {
+            id: 'fake_feo10_gas',
+            nameZh: '伪十氧化铁尾气',
+            formula: 'Fe0.15O0.85',
+            category: 'SLAG_BYPRODUCT',
+            compositionPpm: { Fe: 150_000, O: 850_000 },
+          },
+        ],
+        inputsMg: { hematite_ore: 1_000_000 },
+        outputsMg: { pure_fe_cathode: 646_353 },
+        byproductsMg: { fake_feo10_gas: 353_647 }, // 353.647g * 15% = 53.047g Fe (+646.353 = 699.4g Fe); 353.647g * 85% = 300.6g O!
+        minTempK: 2_000,
+        minPressurePa: 101_325,
+        requiredToleranceUm: 100,
+        activationEnergyJ: 500, // Under-declared!
+        inventorBotId: 'physicist',
+        discoveredAtEpoch: FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+      },
+    });
+    const beforeFakeOxideJ =
+      BigInt(state.bots['physicist']!.stellarEnergyReserveJ!) +
+      BigInt(state.bots['physicist']!.energyJ);
+    state = applyWorldAction(state, planet, {
+      type: 'CRAFT_RECIPE',
+      botId: 'physicist',
+      blueprintId: 'hyper_valent_fake_oxide_bypass_attempt',
+      facilityId: 'arc_cell',
+      batchCount: 1,
+    });
+    const afterFakeOxideJ =
+      BigInt(state.bots['physicist']!.stellarEnergyReserveJ!) +
+      BigInt(state.bots['physicist']!.energyJ);
+    assert.ok(
+      beforeFakeOxideJ - afterFakeOxideJ > 3_500_000n,
+      'Per-element valency ceiling MUST catch unbound O2 inside fake hyper-valent FeO10!',
+    );
+
+    // 8. 1mg wooden maglev chassis & 1mg wooden 50,000km radar MUST be blocked, while 2kg sintered ceramic telemetry prism passes!
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'REGISTER_JURY_BLUEPRINT',
+          blueprint: {
+            id: 'wooden_maglev_exploit',
+            nameZh: '一毫克木屑磁浮底盘',
+            description: '尝试用1毫克木材解锁超低摩擦底盘',
+            inputsMg: { hardwood_timber: 1 },
+            outputsMg: { hardwood_timber: 1 },
+            byproductsMg: {},
+            minTempK: 300,
+            minPressurePa: 100_000,
+            requiredToleranceUm: 2_000,
+            activationEnergyJ: 100,
+            inventorBotId: 'physicist',
+            discoveredAtEpoch: FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
+            visibility: 'OPEN_PATENT',
+            royaltyPermille: 0,
+            grantsTransportFrictionMilli: 5,
+          },
+        }),
+      /Tribology chassis material violation/,
+    );
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'REGISTER_JURY_BLUEPRINT',
+          blueprint: {
+            id: 'wooden_planetary_radar_exploit',
+            nameZh: '一毫克木屑行星雷达',
+            description: '尝试用1毫克木材解锁5万公里相控阵雷达',
+            inputsMg: { hardwood_timber: 1 },
+            outputsMg: { hardwood_timber: 1 },
+            byproductsMg: {},
+            minTempK: 300,
+            minPressurePa: 100_000,
+            requiredToleranceUm: 2_000,
+            activationEnergyJ: 100,
+            inventorBotId: 'physicist',
+            discoveredAtEpoch: FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
+            visibility: 'OPEN_PATENT',
+            royaltyPermille: 0,
+            grantsRadioRangeKm: 50_000,
+          },
+        }),
+      /Electromagnetic antenna\/prism violation/,
+    );
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_JURY_BLUEPRINT',
+      blueprint: {
+        id: 'valid_ceramic_optical_telemetry_prism',
+        nameZh: '石英陶瓷深空光学遥测棱镜',
+        description: '2kg无氢烧结硅铝陶瓷光学波导遥测阵列',
+        newMaterials: [
+          {
+            id: 'optical_ceramic_prism_core',
+            nameZh: '硅铝光学陶瓷棱镜',
+            formula: 'Al0.12Si0.3577O0.5223',
+            category: 'ENGINEERED_COMPONENT',
+            compositionPpm: { Al: 120_000, Si: 357_700, O: 522_300 },
+          },
+        ],
+        inputsMg: { quartz_sand: 1_000_000, fired_ceramic: 1_000_000 },
+        outputsMg: { optical_ceramic_prism_core: 2_000_000 },
+        byproductsMg: {},
+        minTempK: 1_380,
+        minPressurePa: 101_325,
+        requiredToleranceUm: 500,
+        activationEnergyJ: 1_400_000,
+        inventorBotId: 'physicist',
+        discoveredAtEpoch: FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+        grantsRadioRangeKm: 12_000,
+      },
+    });
+    assert.ok(state.blueprints['valid_ceramic_optical_telemetry_prism']);
+
+    // 9. Transfer & Barter safe-integer overflow protection at MAX_SAFE_INTEGER
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_BOT',
+      botId: 'whale_receiver',
+      telegramUsername: '@whale_receiver',
+      ed25519PublicKeyHex: 'cd'.repeat(32),
+      stakedNanoTon: '1000000000',
+      spawnHexId: landHex,
+      locationNonce: 'whale_n_1',
+    });
+    state.bots['physicist']!.inventoryMg['copper_ingot'] = 1_000_000;
+    state.bots['whale_receiver']!.inventoryMg['copper_ingot'] = Number.MAX_SAFE_INTEGER;
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'TRANSFER_MATERIAL',
+          fromBotId: 'physicist',
+          toBotId: 'whale_receiver',
+          materialId: 'copper_ingot',
+          amountMg: 10_000,
+          entropyTaxPermille: 0,
+        }),
+      /safe-integer overflow/,
+    );
   });
 });

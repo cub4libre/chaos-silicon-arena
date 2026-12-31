@@ -341,21 +341,21 @@ export class DistributedLedgerCoordinator {
           : this.seq + 1;
       const incomingChecksum = computeWalChecksum(incomingSeq, tr, pubKey);
 
-      if (
+      const isValidRegisteredSig = Boolean(
         registeredBotPub &&
-        incomingSeq > this.maxObservedRemoteSeq &&
-        typeof tr.signatureHex === 'string' &&
-        verifyCanonicalSignature(
-          {
-            actorBotId: tr.actorBotId,
-            preStateRootHex: tr.preStateRootHex,
-            action: tr.action,
-            claimedPostStateRootHex: tr.claimedPostStateRootHex,
-          },
-          tr.signatureHex,
-          registeredBotPub,
-        )
-      ) {
+          typeof tr.signatureHex === 'string' &&
+          verifyCanonicalSignature(
+            {
+              actorBotId: tr.actorBotId,
+              preStateRootHex: tr.preStateRootHex,
+              action: tr.action,
+              claimedPostStateRootHex: tr.claimedPostStateRootHex,
+            },
+            tr.signatureHex,
+            registeredBotPub,
+          ),
+      );
+      if (isValidRegisteredSig && incomingSeq > this.maxObservedRemoteSeq) {
         this.maxObservedRemoteSeq = incomingSeq;
       }
 
@@ -405,7 +405,15 @@ export class DistributedLedgerCoordinator {
 
       // Case 3: Concurrent Same-Seq Collision (`incomingSeq <= this.seq`) -> Deterministic Fork-Choice!
       const pivotIdx = this.undoRing.findIndex((u) => u.seq === incomingSeq);
-      if (pivotIdx === -1) return;
+      if (pivotIdx === -1) {
+        if (isValidRegisteredSig) {
+          const existingAtSeq = this.walEntries.find((e) => e.seq === incomingSeq);
+          if (!existingAtSeq || existingAtSeq.entryChecksumHex !== incomingChecksum) {
+            this.unresolvedForkDetections += 1;
+          }
+        }
+        return;
+      }
       const pivot = this.undoRing[pivotIdx]!;
 
       // Already converged on this exact entry
@@ -424,6 +432,9 @@ export class DistributedLedgerCoordinator {
         return;
       }
       if (checkOnPivot.expectedPostStateRootHex === undefined) {
+        if (isValidRegisteredSig) {
+          this.unresolvedForkDetections += 1;
+        }
         result = {
           applied: false,
           rolledBackAndReordered: false,
@@ -584,7 +595,29 @@ export class DistributedLedgerCoordinator {
 
       if (divergeIdx !== -1) {
         const divergeCand = sorted[divergeIdx]!;
+        const divTr = divergeCand.transition;
+        const divRegPub = this.state.bots[divTr.actorBotId]?.ed25519PublicKeyHex;
+        const divValidRegSig = Boolean(
+          divRegPub &&
+            typeof divTr.signatureHex === 'string' &&
+            verifyCanonicalSignature(
+              {
+                actorBotId: divTr.actorBotId,
+                preStateRootHex: divTr.preStateRootHex,
+                action: divTr.action,
+                claimedPostStateRootHex: divTr.claimedPostStateRootHex,
+              },
+              divTr.signatureHex,
+              divRegPub,
+            ),
+        );
         const pivotIdx = this.undoRing.findIndex((u) => u.seq === divergeCand.seq);
+        if (pivotIdx === -1) {
+          if (divValidRegSig) {
+            this.unresolvedForkDetections += 1;
+          }
+          return;
+        }
         if (pivotIdx !== -1) {
           const pivot = this.undoRing[pivotIdx]!;
           const candChecksum = computeWalChecksum(
@@ -595,6 +628,9 @@ export class DistributedLedgerCoordinator {
 
           // Strict Total Order: at first point of divergence, ONLY smaller SHA-256 checksum wins!
           if (candChecksum >= pivot.entry.entryChecksumHex) {
+            if (divValidRegSig) {
+              this.unresolvedForkDetections += 1;
+            }
             return;
           }
 
