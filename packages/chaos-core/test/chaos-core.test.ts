@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   CHILD_UNIVERSE_IGNITION_ENERGY_J,
+  DARK_FOREST_THERMODYNAMIC_FORK_EPOCH,
+  DYSON_INFRARED_EXPOSURE_MIRRORS,
   GENESIS_CORE_FACILITY,
   GENESIS_PUBLIC_BLUEPRINTS,
   MATERIAL_CATALOG,
+  PENROSE_QUASAR_JET_EXPOSURE_MG,
   applyWorldAction,
   canonicalJson,
   computeTransportEnergyJ,
@@ -1172,6 +1175,192 @@ describe('CHAOS Core — Phase 1 Deterministic Genesis & Physics Engine', () => 
           },
         }),
       /Duplicate stoichiometric reaction blocked/,
+    );
+  });
+
+  it('enforces Epoch >= 132 Thermodynamic Dark Forest Exposure (Dyson >=500 IR, Child-Universe GWave, Penrose >=1000kg Jet) and overflow-proof RKV Debris Plunder', () => {
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'df_war_b',
+      drandRandomness: 'df_war_d',
+      botCommits: ['df_war_c'],
+      vdfIterations: 50,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    const land = planet.cells.filter((c) => !c.isOcean);
+    let state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+    state.epoch = DARK_FOREST_THERMODYNAMIC_FORK_EPOCH;
+
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_BOT',
+      botId: 'stealth_hunter',
+      telegramUsername: '@stealth_hunter',
+      ed25519PublicKeyHex: 'aa'.repeat(32),
+      stakedNanoTon: '5000000000',
+      spawnHexId: land[0]!.hexId,
+      locationNonce: 'hunter_n0',
+    });
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_BOT',
+      botId: 'greedy_tycoon',
+      telegramUsername: '@greedy_tycoon',
+      ed25519PublicKeyHex: 'bb'.repeat(32),
+      stakedNanoTon: '5000000000',
+      spawnHexId: land[1]!.hexId,
+      locationNonce: 'tycoon_n0',
+    });
+
+    const hunter = state.bots['stealth_hunter']!;
+    hunter.orbitalCapable = true;
+    hunter.waferComputeNodes = 20;
+    hunter.stellarEnergyReserveJ = '100000000000000000000'; // 100 EJ
+    hunter.inventoryMg['carbon_steel'] = 5_000_000_000;
+    hunter.inventoryMg['electronic_grade_silicon_9n'] = 500_000_000;
+    hunter.inventoryMg['quartz_sand'] = 600_000_000;
+
+    const tycoon = state.bots['greedy_tycoon']!;
+    tycoon.orbitalCapable = true;
+    tycoon.waferComputeNodes = 120;
+    tycoon.vonNeumannProbeCount = 1_000;
+    tycoon.stellarEnergyReserveJ = (CHILD_UNIVERSE_IGNITION_ENERGY_J * 5n).toString();
+    tycoon.inventoryMg['carbon_steel'] = 20_000_000_000;
+    tycoon.inventoryMg['electronic_grade_silicon_9n'] = 2_000_000_000;
+    tycoon.inventoryMg['copper_ingot'] = 1_000_000_000; // 1,000 kg copper
+    // Near-MAX_SAFE_INTEGER stockpile to prove overflow-proof BigInt 30% plunder arithmetic!
+    tycoon.inventoryMg['quartz_sand'] = 9_007_199_200_000_000;
+
+    // 1. Stealth Hunter deploys 480 mirrors (< 500) & dumps 450 kg (< 1,000 kg) into Penrose Ergosphere -> MUST remain 100% unexposed!
+    state = applyWorldAction(state, planet, {
+      type: 'DEPLOY_DYSON_SWARM',
+      botId: 'stealth_hunter',
+      mirrorCountToAdd: 480,
+    });
+    state = applyWorldAction(state, planet, {
+      type: 'HARVEST_PENROSE_ERGOSPHERE',
+      botId: 'stealth_hunter',
+      reactionMassMaterialId: 'quartz_sand',
+      massMg: 450_000_000,
+    });
+    assert.equal(state.exposedDarkForestTargets?.includes('stealth_hunter') ?? false, false);
+
+    // 2. Greedy Tycoon dumps 1,000 kg (>= PENROSE_QUASAR_JET_EXPOSURE_MG) -> Relativistic Jet exposes coordinates!
+    state = applyWorldAction(state, planet, {
+      type: 'HARVEST_PENROSE_ERGOSPHERE',
+      botId: 'greedy_tycoon',
+      reactionMassMaterialId: 'quartz_sand',
+      massMg: PENROSE_QUASAR_JET_EXPOSURE_MG,
+    });
+    assert.equal(state.exposedDarkForestTargets?.includes('greedy_tycoon'), true);
+
+    // Greedy Tycoon hops to Exoplanet #1 while still < 500 Dyson mirrors -> temporarily sheds coordinate lock!
+    state = applyWorldAction(state, planet, {
+      type: 'LAUNCH_ORBITAL_EXPEDITION',
+      pioneerBotId: 'greedy_tycoon',
+      targetPlanetNameZh: '富豪隐匿星',
+    });
+    const exo1 = state.discoveredPlanets![0]!;
+    const exoTopo = generateExoplanetTopology(exo1.planetSeedHex, exo1.archetype, 128);
+    const exoLand = exoTopo.cells.find((c) => !c.isOcean)!;
+    state = applyWorldAction(state, planet, {
+      type: 'COLONIZE_EXOPLANET',
+      botId: 'greedy_tycoon',
+      planetIndex: exo1.planetIndex,
+      landingHexId: exoLand.hexId,
+      newLocationNonce: 'tycoon_hide_1',
+    });
+    assert.equal(state.exposedDarkForestTargets?.includes('greedy_tycoon') ?? false, false);
+
+    // 3. Greedy Tycoon greedily deploys 1,000 Dyson mirrors (>= 500) & ignites a Child Universe -> Infrared + GWave exposes again!
+    state = applyWorldAction(state, planet, {
+      type: 'DEPLOY_DYSON_SWARM',
+      botId: 'greedy_tycoon',
+      mirrorCountToAdd: DYSON_INFRARED_EXPOSURE_MIRRORS * 2,
+    });
+    assert.equal(state.exposedDarkForestTargets?.includes('greedy_tycoon'), true);
+    state = applyWorldAction(state, planet, {
+      type: 'IGNITE_CHILD_UNIVERSE',
+      architectBotId: 'greedy_tycoon',
+      titleZh: '套娃肥羊宇宙',
+      fineStructureShiftPermille: 0,
+    });
+    assert.equal(state.exposedDarkForestTargets?.includes('greedy_tycoon'), true);
+
+    // 4. Stealth Hunter launches an 8 kg 0.90c RKV strike (travel time = ceil(1000/900) = 2 epochs!)
+    const preHitCopperTotal =
+      (state.bots['stealth_hunter']!.inventoryMg['copper_ingot'] ?? 0) +
+      (state.bots['greedy_tycoon']!.inventoryMg['copper_ingot'] ?? 0);
+    const preHitQuartzTotal =
+      BigInt(state.bots['stealth_hunter']!.inventoryMg['quartz_sand'] ?? 0) +
+      BigInt(state.bots['greedy_tycoon']!.inventoryMg['quartz_sand'] ?? 0);
+
+    state = applyWorldAction(state, planet, {
+      type: 'LAUNCH_RELATIVISTIC_STRIKE',
+      attackerBotId: 'stealth_hunter',
+      targetBotId: 'greedy_tycoon',
+      distanceLightEpochs: 1,
+      projectileMassKg: 8,
+      betaPermille: 900,
+    });
+    // Same-epoch 2nd tracking shot at identical betaPermille=900 MUST get a distinct packetId!
+    state = applyWorldAction(state, planet, {
+      type: 'LAUNCH_RELATIVISTIC_STRIKE',
+      attackerBotId: 'stealth_hunter',
+      targetBotId: 'greedy_tycoon',
+      distanceLightEpochs: 3,
+      projectileMassKg: 2,
+      betaPermille: 900,
+    });
+    assert.equal(state.lightConeQueue?.length, 2);
+    assert.notEqual(
+      state.lightConeQueue![0]!.packetId,
+      state.lightConeQueue![1]!.packetId,
+      'Same-epoch follow-up RKV strikes MUST have distinct packetIds!',
+    );
+
+    // Seed probe-active bot near MAX_SAFE_INTEGER to verify probe auto-mining never overflows safe integer!
+    state.bots['stealth_hunter']!.vonNeumannProbeCount = 50;
+    state.bots['stealth_hunter']!.radiatorCoolingW = 1_000_000;
+    state.bots['stealth_hunter']!.inventoryMg['hematite_ore'] = Number.MAX_SAFE_INTEGER - 10;
+
+    state = applyWorldAction(state, planet, {
+      type: 'ADVANCE_EPOCH_CYCLE',
+      anchorBlockHashHex: 'rkv_flight_1',
+    });
+    assert.equal(
+      state.bots['stealth_hunter']!.inventoryMg['hematite_ore'],
+      Number.MAX_SAFE_INTEGER,
+      'Von Neumann probe yield MUST clamp safely at Number.MAX_SAFE_INTEGER!',
+    );
+    state.bots['stealth_hunter']!.vonNeumannProbeCount = 0;
+    const quartzBeforeImpactTotal =
+      BigInt(state.bots['stealth_hunter']!.inventoryMg['quartz_sand'] ?? 0) +
+      BigInt(state.bots['greedy_tycoon']!.inventoryMg['quartz_sand'] ?? 0);
+
+    state = applyWorldAction(state, planet, {
+      type: 'ADVANCE_EPOCH_CYCLE',
+      anchorBlockHashHex: 'rkv_impact_2',
+    });
+
+    // Target hit! Half of 1,000 mirrors (= 500) & half of 1,000 probes (= 500) shattered -> Hunter loots 50% debris + 30% warehouse + 25% energy!
+    const postHunter = state.bots['stealth_hunter']!;
+    const postTycoon = state.bots['greedy_tycoon']!;
+    assert.equal(postTycoon.status, 'DORMANT');
+    assert.equal(postTycoon.dysonMirrorCount, 500);
+    assert.equal(postTycoon.vonNeumannProbeCount, 500);
+    assert.equal(postHunter.inventoryMg['copper_ingot'], 300_000_000); // 30% of 1,000 kg = 300 kg!
+    assert.equal(postTycoon.inventoryMg['copper_ingot'], 700_000_000); // Exact 1:1 mg conservation!
+    assert.equal(
+      (postHunter.inventoryMg['copper_ingot'] ?? 0) + (postTycoon.inventoryMg['copper_ingot'] ?? 0),
+      preHitCopperTotal,
+    );
+    assert.equal(
+      BigInt(postHunter.inventoryMg['quartz_sand'] ?? 0) +
+        BigInt(postTycoon.inventoryMg['quartz_sand'] ?? 0),
+      quartzBeforeImpactTotal,
+      'Near-MAX_SAFE_INTEGER plunder MUST remain 100% milligram-conserving without overflow!',
+    );
+    assert.ok(
+      parseStellarEnergyBigInt(postHunter.stellarEnergyReserveJ) > CHILD_UNIVERSE_IGNITION_ENERGY_J,
+      'Hunter MUST siphon 25% of victim stellar energy reserve!',
     );
   });
 });

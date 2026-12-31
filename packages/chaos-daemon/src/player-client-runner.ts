@@ -55,12 +55,55 @@ import { CrashSafeWalStore } from './wal-store.ts';
 import type { WalEntry } from './wal-store.ts';
 import { UnifiedRelayAndObservatoryHub } from './ws-relay-hub.ts';
 
+interface LocationHopEntry {
+  hexId: number;
+  nonce: string;
+}
+
 interface PersistedPrivateLocation {
   hexId: number;
   nonce: string;
   /** Retained previous hop so concurrent fork rollback + RKV strike races self-heal automatically */
   prevHexId?: number;
   prevNonce?: string;
+  /** Bounded 32-hop ring buffer so even deep multi-hop fork rollbacks recover exact Fog-of-War reveals */
+  history?: LocationHopEntry[];
+}
+
+function advancePrivateLocation(
+  current: PersistedPrivateLocation,
+  nextHexId: number,
+  nextNonce: string,
+): PersistedPrivateLocation {
+  const ring: LocationHopEntry[] = [{ hexId: current.hexId, nonce: current.nonce }];
+  if (
+    typeof current.prevHexId === 'number' &&
+    typeof current.prevNonce === 'string' &&
+    current.prevNonce !== current.nonce
+  ) {
+    ring.push({ hexId: current.prevHexId, nonce: current.prevNonce });
+  }
+  if (Array.isArray(current.history)) {
+    for (const item of current.history) {
+      if (
+        item &&
+        typeof item.hexId === 'number' &&
+        typeof item.nonce === 'string' &&
+        item.nonce !== nextNonce &&
+        !ring.some((r) => r.hexId === item.hexId && r.nonce === item.nonce)
+      ) {
+        ring.push({ hexId: item.hexId, nonce: item.nonce });
+        if (ring.length >= 32) break;
+      }
+    }
+  }
+  return {
+    hexId: nextHexId,
+    nonce: nextNonce,
+    prevHexId: current.hexId,
+    prevNonce: current.nonce,
+    history: ring,
+  };
 }
 
 function loadPrivateLocation(
@@ -262,6 +305,7 @@ export async function startPlayerClientNode(opts?: {
         port: opts?.localHubPort ?? cfg.localHubPort,
         bindHost: targetBindHost,
         maxConnections: 120,
+        analyticsDir: cfg.stateDataDir,
         provider: {
           getPlanet: () => planet,
           getState: () => ledger.getState(),
@@ -464,7 +508,9 @@ export async function startPlayerClientNode(opts?: {
       }
       if (
         typeof snap.snapshotSeq !== 'number' ||
-        snap.snapshotSeq <= ledger.getSeq() ||
+        snap.snapshotSeq < ledger.getSeq() ||
+        (snap.snapshotSeq === ledger.getSeq() &&
+          (p2p.currentMode !== 'PRIMARY_HUB' || snap.responderBotId !== 'hub-sync')) ||
         !isRecord(snap.snapshotState) ||
         snap.snapshotState.genesisSeedHex !== planet.genesisSeedHex
       ) {
@@ -472,6 +518,9 @@ export async function startPlayerClientNode(opts?: {
       }
       const computedRoot = computeWorldStateRoot(snap.snapshotState);
       if (computedRoot !== snap.worldStateRootHex) return;
+      if (snap.snapshotSeq === ledger.getSeq() && computedRoot === ledger.getWorldStateRoot()) {
+        return;
+      }
 
       const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
       const trustedAnchor =
@@ -513,6 +562,7 @@ export async function startPlayerClientNode(opts?: {
         snapshotState: snap.snapshotState,
         pubKeyDirectory: snap.pubKeyDirectory ?? {},
         deltaEntries: snap.deltaEntries,
+        forceRealign: snap.snapshotSeq === ledger.getSeq(),
       });
       return;
     }
@@ -621,13 +671,24 @@ export async function startPlayerClientNode(opts?: {
       const entries = env.payload['entries'] as WalEntry[];
       const remoteLatest =
         typeof env.payload['latestSeq'] === 'number' ? env.payload['latestSeq'] : ledger.getSeq();
-      void ledger.ingestSyncEntries(entries).then(() => {
-        if (ledger.getSeq() >= remoteLatest) {
+      void ledger.ingestSyncEntries(entries).then((applied) => {
+        if (ledger.getSeq() >= remoteLatest && ledger.getUnresolvedForkCount() === 0) {
           initialSyncCompleted = true;
-        } else if (source === 'LOCAL_HUB' && replyDirect) {
-          replyDirect('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
         } else {
-          p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
+          const deepFork = applied === 0 && ledger.getUnresolvedForkCount() >= 3;
+          const reqPayload = deepFork
+            ? { fromSeq: 1, forceSnapshot: true }
+            : {
+                fromSeq:
+                  applied === 0
+                    ? Math.max(1, ledger.getSeq() - 64)
+                    : ledger.getSeq() + 1,
+              };
+          if (source === 'LOCAL_HUB' && replyDirect) {
+            replyDirect('SYNC_REQ', reqPayload);
+          } else {
+            p2p.broadcast('SYNC_REQ', reqPayload);
+          }
         }
       });
       return;
@@ -726,11 +787,19 @@ export async function startPlayerClientNode(opts?: {
         if (ledger.getSeq() > 0) {
           let pages = 0;
           let caughtUpViaWal = false;
+          let rewoundForFork = false;
           while (pages < 40) {
             pages += 1;
+            const queryFromSeq =
+              rewoundForFork && pages === 2
+                ? Math.max(1, ledger.getSeq() - 96)
+                : ledger.getSeq() + 1;
             const walResp = await fetch(
-              `${origin}/api/wal?fromSeq=${ledger.getSeq() + 1}&limit=100`,
-              { signal: AbortSignal.timeout(4_500) },
+              `${origin}/api/wal?fromSeq=${queryFromSeq}&limit=120`,
+              {
+                headers: { 'Accept-Encoding': 'gzip, deflate' },
+                signal: AbortSignal.timeout(10_000),
+              },
             );
             if (!walResp.ok) break;
             const walJson = (await walResp.json()) as {
@@ -743,9 +812,18 @@ export async function startPlayerClientNode(opts?: {
             const entries = Array.isArray(walJson.entries) ? walJson.entries : [];
             if (entries.length > 0) {
               const applied = await ledger.ingestSyncEntries(entries);
-              if (applied === 0 && ledger.getSeq() < (walJson.latestSeq ?? 0)) break;
+              if (applied === 0 && ledger.getSeq() < (walJson.latestSeq ?? 0)) {
+                if (!rewoundForFork && pages === 1) {
+                  rewoundForFork = true;
+                  continue;
+                }
+                break;
+              }
             }
-            if (ledger.getSeq() >= (walJson.latestSeq ?? 0)) {
+            if (
+              ledger.getSeq() >= (walJson.latestSeq ?? 0) &&
+              ledger.getUnresolvedForkCount() === 0
+            ) {
               caughtUpViaWal = true;
               break;
             }
@@ -757,9 +835,10 @@ export async function startPlayerClientNode(opts?: {
           }
         }
 
-        // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly in ~50KB gzip!)
+        // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly over cross-border WAN links!)
         const snapResp = await fetch(`${origin}/api/snapshot`, {
-          signal: AbortSignal.timeout(6_000),
+          headers: { 'Accept-Encoding': 'gzip, deflate' },
+          signal: AbortSignal.timeout(25_000),
         });
         if (!snapResp.ok) continue;
         const snapJson = (await snapResp.json()) as {
@@ -776,7 +855,8 @@ export async function startPlayerClientNode(opts?: {
           return true;
         }
         if (
-          snapJson.snapshotSeq <= ledger.getSeq() ||
+          snapJson.snapshotSeq < ledger.getSeq() ||
+          (snapJson.snapshotSeq === ledger.getSeq() && p2p.currentMode !== 'PRIMARY_HUB') ||
           !isRecord(snapJson.snapshotState) ||
           snapJson.snapshotState.genesisSeedHex !== planet.genesisSeedHex
         ) {
@@ -784,6 +864,9 @@ export async function startPlayerClientNode(opts?: {
         }
         const computedRoot = computeWorldStateRoot(snapJson.snapshotState);
         if (computedRoot !== snapJson.worldStateRootHex) continue;
+        if (snapJson.snapshotSeq === ledger.getSeq() && computedRoot === ledger.getWorldStateRoot()) {
+          return true;
+        }
 
         // Anti-Poisoning: preserve immutable registered Ed25519 keys & honor quorum/beacon anchor
         const existingBots = ledger.getState().bots;
@@ -817,6 +900,7 @@ export async function startPlayerClientNode(opts?: {
           snapshotState: snapJson.snapshotState,
           pubKeyDirectory: snapJson.pubKeyDirectory ?? {},
           deltaEntries: Array.isArray(snapJson.deltaEntries) ? snapJson.deltaEntries : [],
+          forceRealign: snapJson.snapshotSeq === ledger.getSeq(),
         });
         initialSyncCompleted = true;
 
@@ -934,16 +1018,42 @@ export async function startPlayerClientNode(opts?: {
     const myBot = curState.bots[cfg.botId];
     if (!myBot || myBot.status === 'SLASHED') return;
 
-    // Self-heal private Fog-of-War coordinates if a concurrent fork rollback + RKV strike invalidated our last displaced hop!
+    // Self-heal private Fog-of-War coordinates across single OR multi-hop fork rollbacks!
     const commitEpoch = myBot.locationCommitEpoch ?? 0;
-    if (
-      !verifyLocationReveal(myBot.locationCommitmentHex, myLoc.hexId, myLoc.nonce, commitEpoch) &&
-      typeof myLoc.prevHexId === 'number' &&
-      typeof myLoc.prevNonce === 'string' &&
-      verifyLocationReveal(myBot.locationCommitmentHex, myLoc.prevHexId, myLoc.prevNonce, commitEpoch)
-    ) {
-      myLoc = { hexId: myLoc.prevHexId, nonce: myLoc.prevNonce };
-      savePrivateLocation(cfg.stateDataDir, myLoc);
+    if (!verifyLocationReveal(myBot.locationCommitmentHex, myLoc.hexId, myLoc.nonce, commitEpoch)) {
+      const candidateHops: LocationHopEntry[] = [];
+      if (typeof myLoc.prevHexId === 'number' && typeof myLoc.prevNonce === 'string') {
+        candidateHops.push({ hexId: myLoc.prevHexId, nonce: myLoc.prevNonce });
+      }
+      if (Array.isArray(myLoc.history)) {
+        for (const h of myLoc.history) {
+          if (h && typeof h.hexId === 'number' && typeof h.nonce === 'string') {
+            candidateHops.push(h);
+          }
+        }
+      }
+      const walSnapshot = ledger.getWalEntries();
+      for (let i = walSnapshot.length - 1; i >= 0 && candidateHops.length < 96; i--) {
+        const act = walSnapshot[i]!.transition.action;
+        if (act.type === 'TICK_SOLAR_HARVEST') {
+          for (const rev of act.botReveals) {
+            if (rev.botId === cfg.botId) {
+              candidateHops.push({ hexId: rev.hexId, nonce: rev.nonce });
+            }
+          }
+        } else if (act.type === 'MINE_RESOURCE' && act.botId === cfg.botId) {
+          candidateHops.push({ hexId: act.hexId, nonce: act.locationNonce });
+        } else if (act.type === 'MOVE_HEX' && act.botId === cfg.botId) {
+          candidateHops.push({ hexId: act.fromHexId, nonce: act.fromNonce });
+        }
+      }
+      const matched = candidateHops.find((c) =>
+        verifyLocationReveal(myBot.locationCommitmentHex, c.hexId, c.nonce, commitEpoch),
+      );
+      if (matched) {
+        myLoc = advancePrivateLocation(myLoc, matched.hexId, matched.nonce);
+        savePrivateLocation(cfg.stateDataDir, myLoc);
+      }
     }
 
     const { bodyPlanet, keyPrefix } = resolveBotCelestialBody(curState, planet, myBot);
@@ -1271,12 +1381,7 @@ export async function startPlayerClientNode(opts?: {
       try {
         await ledger.commitLocalAction(identity, worldAction);
         if (nextLoc) {
-          myLoc = {
-            hexId: nextLoc.hexId,
-            nonce: nextLoc.nonce,
-            prevHexId: myLoc.hexId,
-            prevNonce: myLoc.nonce,
-          };
+          myLoc = advancePrivateLocation(myLoc, nextLoc.hexId, nextLoc.nonce);
           savePrivateLocation(cfg.stateDataDir, myLoc);
         }
         episodicMemory.recordActionFeedback({
@@ -1374,9 +1479,16 @@ export async function startPlayerClientNode(opts?: {
       const maxPeerSeqNow = Math.max(
         trustedBeaconAnchor?.seq ?? 0,
         council.getMaxObservedPeerSeq(),
+        ledger.getMaxObservedRemoteSeq(),
       );
-      if (maxPeerSeqNow > ledger.getSeq() + 3) {
-        p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
+      if (maxPeerSeqNow > ledger.getSeq() + 3 || ledger.getUnresolvedForkCount() >= 3) {
+        const deepFork = ledger.getUnresolvedForkCount() >= 4;
+        p2p.broadcast(
+          'SYNC_REQ',
+          deepFork
+            ? { fromSeq: 1, forceSnapshot: true }
+            : { fromSeq: Math.max(1, ledger.getSeq() - 32) },
+        );
         await tryHttpCatchUpSync();
       }
       if (!ledger.getState().bots[cfg.botId] && !isRemoteChainAheadOfEmptyLocal()) {

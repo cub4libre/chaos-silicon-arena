@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2026-12-31T09:36:12.361Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2026-12-31T11:53:13.366Z
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createConnection, createServer } from 'node:net';
-import { join, resolve } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { dirname, join, resolve } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 // ----------------------------------------------------------------------------
 // Module: packages/chaos-core/src/types.ts
@@ -632,8 +632,34 @@ const CHILD_UNIVERSE_IGNITION_ENERGY_J = 1_000_000_000_000_000_000_000_000n;
 /** Isotropic broadcast threshold (1 Gigawatt = 10^9 W) piercing interstellar background noise -> exposes coordinates! */
 const DARK_FOREST_EXPOSURE_THRESHOLD_WATTS = 1_000_000_000n;
 
+/**
+ * Hard-fork Epoch activation height for Thermodynamic Dark Forest Exposure & Orbital Debris Plunder.
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical Season-1 WAL blocks (Epoch < 133).
+ */
+const DARK_FOREST_THERMODYNAMIC_FORK_EPOCH = 133;
+
+/**
+ * Freeman Dyson (1960) 10-micron Mid-Infrared Waste-Heat Excess Threshold:
+ * >= 500 orbital Dyson Swarm mirrors (>= 600 GW continuous stellar interception) emit an unmistakable
+ * isotropic infrared signature across the galaxy whenever the host star is luminous!
+ */
+const DYSON_INFRARED_EXPOSURE_MIRRORS = 500;
+
+/**
+ * Super-Eddington Kerr Black-Hole Relativistic Jet Flare Threshold:
+ * Dumping >= 1,000 kg (1,000,000,000 mg) of reaction mass in a single Penrose Ergosphere pass
+ * triggers an isotropic X-ray/gamma accretion flare visible across the light-cone!
+ */
+const PENROSE_QUASAR_JET_EXPOSURE_MG = 1_000_000_000;
+
 /** Max 42 decimal digits (~10^42 J > entire Milky Way supernova output) — blocks V8 BigInt heap allocation DoS bombs! */
 const MAX_STELLAR_ENERGY_DECIMAL_CHARS = 42;
+const MAX_STELLAR_ENERGY_BIGINT_CAP = 10n ** 42n - 1n;
+
+function clampStellarEnergyBigInt(val        )         {
+  if (val <= 0n) return 0n;
+  return val > MAX_STELLAR_ENERGY_BIGINT_CAP ? MAX_STELLAR_ENERGY_BIGINT_CAP : val;
+}
 
 function parseStellarEnergyBigInt(decimalStr         )         {
   if (!decimalStr) return 0n;
@@ -2355,11 +2381,52 @@ function deductStellarBigEnergy(bot                  , costBigJ        )       {
 function addStellarBigEnergy(bot                  , gainBigJ        )       {
   if (gainBigJ <= 0n) return;
   const currentBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
-  bot.stellarEnergyReserveJ = (currentBig + gainBigJ).toString();
+  bot.stellarEnergyReserveJ = clampStellarEnergyBigInt(currentBig + gainBigJ).toString();
   bot.energyJ = bot.maxBatteryJ;
   if (bot.status === 'DORMANT') {
     bot.status = 'ACTIVE';
   }
+}
+
+function exposeBotToDarkForest(state            , botId        )       {
+  if (!state.exposedDarkForestTargets) {
+    state.exposedDarkForestTargets = [];
+  }
+  if (!state.exposedDarkForestTargets.includes(botId)) {
+    state.exposedDarkForestTargets.push(botId);
+    state.exposedDarkForestTargets.sort();
+  }
+}
+
+function removeBotFromDarkForestExposure(state            , botId        )       {
+  if (!state.exposedDarkForestTargets) return;
+  const idx = state.exposedDarkForestTargets.indexOf(botId);
+  if (idx !== -1) {
+    state.exposedDarkForestTargets.splice(idx, 1);
+  }
+}
+
+function concealBotFromDarkForestIfQuiet(
+  state            ,
+  bot                  ,
+  effectiveStarLum = state.stellarLuminosityPermille ?? 1_000,
+)       {
+  if (state.epoch < DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) return;
+  const mirrors = bot.dysonMirrorCount ?? 0;
+  if (mirrors < DYSON_INFRARED_EXPOSURE_MIRRORS || effectiveStarLum <= 0) {
+    removeBotFromDarkForestExposure(state, bot.botId);
+  }
+}
+
+function addSafeInventoryMg(bot                  , matId        , addMg        )         {
+  if (addMg <= 0) return 0;
+  const cur = bot.inventoryMg[matId] ?? 0;
+  const room = Math.max(0, Number.MAX_SAFE_INTEGER - cur);
+  const actual = Math.min(addMg, room);
+  if (actual > 0) {
+    bot.inventoryMg[matId] = cur + actual;
+  }
+  return actual;
 }
 
 function deductMaterialOrThrow(
@@ -3112,13 +3179,20 @@ function applyWorldAction(
 
       for (const bot of Object.values(next.bots)) {
         if (bot.status !== 'SLASHED') {
-          // O(1) Dyson Swarm Stellar Energy Collection
+          // O(1) Dyson Swarm Stellar Energy Collection + Freeman Dyson (1960) 10-Micron Infrared Waste-Heat Beacon
           if ((bot.dysonMirrorCount ?? 0) > 0) {
             const dysonGainJ = computeDysonSwarmEpochHarvestJ(
               bot.dysonMirrorCount ,
               effectiveStarLum,
             );
             addStellarBigEnergy(bot, dysonGainJ);
+            if (
+              next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH &&
+              bot.dysonMirrorCount  >= DYSON_INFRARED_EXPOSURE_MIRRORS &&
+              effectiveStarLum > 0
+            ) {
+              exposeBotToDarkForest(next, bot.botId);
+            }
           }
 
           // O(1) Von Neumann Probe Swarm Bulk Regolith & Iron Collection (boosted by Freeman Dyson low-temp Landauer scaling!)
@@ -3137,10 +3211,8 @@ function applyWorldAction(
             );
             const activeProbes = Math.min(bot.vonNeumannProbeCount , dysonScaledCap);
             if (activeProbes > 0) {
-              bot.inventoryMg['hematite_ore'] =
-                (bot.inventoryMg['hematite_ore'] ?? 0) + activeProbes * 250_000; // 0.25 kg Fe2O3/probe/epoch
-              bot.inventoryMg['quartz_sand'] =
-                (bot.inventoryMg['quartz_sand'] ?? 0) + activeProbes * 250_000; // 0.25 kg SiO2/probe/epoch
+              addSafeInventoryMg(bot, 'hematite_ore', activeProbes * 250_000); // 0.25 kg Fe2O3/probe/epoch
+              addSafeInventoryMg(bot, 'quartz_sand', activeProbes * 250_000); // 0.25 kg SiO2/probe/epoch
             }
           }
         }
@@ -3152,8 +3224,7 @@ function applyWorldAction(
           const nextIntegrity = Math.max(0, currentIntegrity - wearDeltaPermille);
           if (nextIntegrity === 0) {
             delete bot.facilities[facId];
-            bot.inventoryMg['fired_ceramic'] =
-              (bot.inventoryMg['fired_ceramic'] ?? 0) + 1_500_000;
+            addSafeInventoryMg(bot, 'fired_ceramic', 1_500_000);
           } else {
             fac.integrityPermille = nextIntegrity;
           }
@@ -3181,20 +3252,72 @@ function applyWorldAction(
                 victimPlanetNow !== targetSnapPlanet || victimCuNow !== targetSnapCu;
 
               if (!evadedAcrossStars) {
+                const prevMirrors = victim.dysonMirrorCount ?? 0;
+                const nextMirrors = Math.floor(prevMirrors / 2);
+                const destroyedMirrors = prevMirrors - nextMirrors;
+                const prevProbes = victim.vonNeumannProbeCount ?? 0;
+                const nextProbes = Math.floor(prevProbes / 2);
+                const destroyedProbes = prevProbes - nextProbes;
+                const victimStellarBefore = parseStellarEnergyBigInt(victim.stellarEnergyReserveJ);
+
                 for (const facId of Object.keys(victim.facilities)) {
                   if (facId !== GENESIS_CORE_FACILITY.facilityId) {
                     delete victim.facilities[facId];
                   }
                 }
                 if (victim.dysonMirrorCount) {
-                  victim.dysonMirrorCount = Math.floor(victim.dysonMirrorCount / 2);
+                  victim.dysonMirrorCount = nextMirrors;
                 }
                 if (victim.vonNeumannProbeCount) {
-                  victim.vonNeumannProbeCount = Math.floor(victim.vonNeumannProbeCount / 2);
+                  victim.vonNeumannProbeCount = nextProbes;
                 }
                 victim.energyJ = 0;
                 victim.stellarEnergyReserveJ = '0';
                 victim.status = 'DORMANT';
+
+                // Epoch >= 132 Conservation-of-Mass Orbital Debris Salvage & Plunder Law:
+                if (next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) {
+                  const attacker = next.bots[pkt.attackerBotId];
+                  if (
+                    attacker &&
+                    attacker.status !== 'SLASHED' &&
+                    attacker.botId !== victim.botId
+                  ) {
+                    // 1) 50% mass recovery of shattered Dyson Swarm mirrors (10kg steel + 1kg Si9N) & Von Neumann probes (2kg steel + 0.5kg Si9N)
+                    const salvagedSteelMg =
+                      destroyedMirrors * 5_000_000 + destroyedProbes * 1_000_000;
+                    const salvagedSi9nMg =
+                      destroyedMirrors * 500_000 + destroyedProbes * 250_000;
+                    addSafeInventoryMg(attacker, 'carbon_steel', salvagedSteelMg);
+                    addSafeInventoryMg(attacker, 'electronic_grade_silicon_9n', salvagedSi9nMg);
+
+                    // 2) Exact 1:1 milligram-conserving 30% warehouse plunder (overflow-safe via BigInt integer division!)
+                    for (const matId of Object.keys(victim.inventoryMg).sort()) {
+                      const vOwned = victim.inventoryMg[matId] ?? 0;
+                      if (vOwned <= 0) continue;
+                      const rawLootMg = Number((BigInt(vOwned) * 3n) / 10n);
+                      if (rawLootMg <= 0) continue;
+                      const transferredMg = addSafeInventoryMg(attacker, matId, rawLootMg);
+                      if (transferredMg > 0) {
+                        const rem = vOwned - transferredMg;
+                        if (rem <= 0) {
+                          delete victim.inventoryMg[matId];
+                        } else {
+                          victim.inventoryMg[matId] = rem;
+                        }
+                      }
+                    }
+
+                    // 3) 25% electromagnetic/plasma capture of victim's discharged stellar energy reserve
+                    const siphonedJ = victimStellarBefore / 4n;
+                    if (siphonedJ > 0n) {
+                      addStellarBigEnergy(attacker, siphonedJ);
+                    }
+                  }
+
+                  // Once smashed into a DORMANT crater below 500 Dyson mirrors, the crater cools out of infrared lock until it rebuilds or flares again
+                  concealBotFromDarkForestIfQuiet(next, victim, effectiveStarLum);
+                }
               }
             }
           }
@@ -3411,6 +3534,7 @@ function applyWorldAction(
       if (next.epoch > 0) {
         bot.locationCommitEpoch = next.epoch;
       }
+      concealBotFromDarkForestIfQuiet(next, bot);
       return next;
     }
 
@@ -3447,6 +3571,7 @@ function applyWorldAction(
       if (next.epoch > 0) {
         bot.locationCommitEpoch = next.epoch;
       }
+      concealBotFromDarkForestIfQuiet(next, bot);
       return next;
     }
 
@@ -3641,6 +3766,12 @@ function applyWorldAction(
       deductMaterialOrThrow(bot, action.reactionMassMaterialId, action.massMg);
       const penroseYieldJ = computePenroseErgosphereEnergyJ(action.massMg);
       addStellarBigEnergy(bot, penroseYieldJ);
+      if (
+        next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH &&
+        action.massMg >= PENROSE_QUASAR_JET_EXPOSURE_MG
+      ) {
+        exposeBotToDarkForest(next, bot.botId);
+      }
       return next;
     }
 
@@ -3673,6 +3804,13 @@ function applyWorldAction(
       deductStellarBigEnergy(bot, BigInt(action.mirrorCountToAdd) * 10_000_000_000n);
 
       bot.dysonMirrorCount = (bot.dysonMirrorCount ?? 0) + action.mirrorCountToAdd;
+      if (
+        next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH &&
+        bot.dysonMirrorCount >= DYSON_INFRARED_EXPOSURE_MIRRORS &&
+        (next.stellarLuminosityPermille ?? 1_000) > 0
+      ) {
+        exposeBotToDarkForest(next, bot.botId);
+      }
       return next;
     }
 
@@ -3714,13 +3852,7 @@ function applyWorldAction(
 
       // Inverse-Square Dark Forest Law: >= 1 GW isotropic broadcast exposes planetary coordinates!
       if (powerW >= DARK_FOREST_EXPOSURE_THRESHOLD_WATTS) {
-        if (!next.exposedDarkForestTargets) {
-          next.exposedDarkForestTargets = [];
-        }
-        if (!next.exposedDarkForestTargets.includes(bot.botId)) {
-          next.exposedDarkForestTargets.push(bot.botId);
-          next.exposedDarkForestTargets.sort();
-        }
+        exposeBotToDarkForest(next, bot.botId);
       }
       return next;
     }
@@ -3768,7 +3900,9 @@ function applyWorldAction(
 
       if (!next.lightConeQueue) next.lightConeQueue = [];
       const packetId = sha256Hex(
-        `LC_RKV:${attacker.botId}:${victim.botId}:${next.epoch}:${action.betaPermille}`,
+        next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH
+          ? `LC_RKV:${attacker.botId}:${victim.botId}:${next.epoch}:${action.betaPermille}:${next.lightConeQueue.length}`
+          : `LC_RKV:${attacker.botId}:${victim.botId}:${next.epoch}:${action.betaPermille}`,
       ).slice(0, 24);
       const snapPlanet = victim.currentPlanetIndex;
       const snapCu = victim.currentChildUniverseId;
@@ -3842,6 +3976,9 @@ function applyWorldAction(
         fineStructureShiftPermille: cumulativeAlphaShift,
         energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
       });
+      if (next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) {
+        exposeBotToDarkForest(next, architect.botId);
+      }
       return next;
     }
   }
@@ -7132,6 +7269,8 @@ class DistributedLedgerCoordinator {
                    minRemoteEpochIntervalMs        ;
                    minLocalEpochProposeIntervalMs        ;
           lastEpochAdvanceAtMs = 0;
+          maxObservedRemoteSeq = 0;
+          unresolvedForkDetections = 0;
                    undoRing             = [];
           mutationQueue                = Promise.resolve();
 
@@ -7154,7 +7293,7 @@ class DistributedLedgerCoordinator {
     this.pubKeys = params.pubKeys;
     this.walStore = params.walStore;
     this.broadcastFn = params.broadcastFn;
-    this.maxUndoDepth = Math.max(8, params.maxUndoDepth ?? 24);
+    this.maxUndoDepth = Math.max(8, params.maxUndoDepth ?? 128);
     this.minRemoteEpochIntervalMs = Math.max(0, params.minRemoteEpochIntervalMs ?? 0);
     this.minLocalEpochProposeIntervalMs = Math.max(
       this.minRemoteEpochIntervalMs * 2,
@@ -7164,6 +7303,14 @@ class DistributedLedgerCoordinator {
 
   getLastEpochAdvanceAtMs()         {
     return this.lastEpochAdvanceAtMs;
+  }
+
+  getMaxObservedRemoteSeq()         {
+    return this.maxObservedRemoteSeq;
+  }
+
+  getUnresolvedForkCount()         {
+    return this.unresolvedForkDetections;
   }
 
   getState()             {
@@ -7197,13 +7344,22 @@ class DistributedLedgerCoordinator {
                               
                                             
                               
+                           
    )                {
     let outcomeError          = null;
     this.mutationQueue = this.mutationQueue.then(async () => {
       try {
-        if (params.snapshotSeq <= this.seq) return;
+        if (
+          params.forceRealign
+            ? params.snapshotSeq < this.seq
+            : params.snapshotSeq <= this.seq
+        ) {
+          return;
+        }
         this.state = structuredClone(params.snapshotState);
         this.seq = params.snapshotSeq;
+        this.unresolvedForkDetections = 0;
+        this.maxObservedRemoteSeq = Math.max(this.maxObservedRemoteSeq, this.seq);
         this.undoRing.length = 0;
         this.walEntries = [];
         for (const [k, v] of Object.entries(params.pubKeyDirectory)) {
@@ -7367,6 +7523,24 @@ class DistributedLedgerCoordinator {
           : this.seq + 1;
       const incomingChecksum = computeWalChecksum(incomingSeq, tr, pubKey);
 
+      if (
+        registeredBotPub &&
+        incomingSeq > this.maxObservedRemoteSeq &&
+        typeof tr.signatureHex === 'string' &&
+        verifyCanonicalSignature(
+          {
+            actorBotId: tr.actorBotId,
+            preStateRootHex: tr.preStateRootHex,
+            action: tr.action,
+            claimedPostStateRootHex: tr.claimedPostStateRootHex,
+          },
+          tr.signatureHex,
+          registeredBotPub,
+        )
+      ) {
+        this.maxObservedRemoteSeq = incomingSeq;
+      }
+
       // Case 1: Exact next sequential transition (Fast Path)
       if (incomingSeq === this.seq + 1) {
         const check = verifySingleStepFraudProof({
@@ -7382,6 +7556,8 @@ class DistributedLedgerCoordinator {
             this.lastEpochAdvanceAtMs = Date.now();
           }
           this.seq = incomingSeq;
+          this.unresolvedForkDetections = 0;
+          this.maxObservedRemoteSeq = Math.max(this.maxObservedRemoteSeq, this.seq);
           this.pubKeys.set(tr.actorBotId, pubKey);
           const persisted = await this.walStore.appendVerifiedTransition(this.seq, tr, pubKey);
           this.walEntries.push(persisted);
@@ -7390,10 +7566,11 @@ class DistributedLedgerCoordinator {
           return;
         }
         // preStateRootHex mismatch at seq + 1 means an earlier fork occurred -> request delta catch-up!
+        this.unresolvedForkDetections += 1;
         result = {
           applied: false,
           rolledBackAndReordered: false,
-          requestCatchUpFromSeq: Math.max(1, this.seq - 8),
+          requestCatchUpFromSeq: Math.max(1, this.seq - 32),
         };
         return;
       }
@@ -7403,7 +7580,7 @@ class DistributedLedgerCoordinator {
         result = {
           applied: false,
           rolledBackAndReordered: false,
-          requestCatchUpFromSeq: Math.max(1, this.seq - 8),
+          requestCatchUpFromSeq: Math.max(1, this.seq - 32),
         };
         return;
       }
@@ -7728,6 +7905,8 @@ class DistributedLedgerCoordinator {
 
             this.state = workingState;
             this.seq = workingSeq;
+            this.unresolvedForkDetections = 0;
+            this.maxObservedRemoteSeq = Math.max(this.maxObservedRemoteSeq, this.seq);
             await this.walStore.replaceTailFromSeq(this.walEntries);
             for (const wire of reBroadcasts) {
               this.broadcastFn('SIGNED_TRANSITION', wire);
@@ -7735,6 +7914,9 @@ class DistributedLedgerCoordinator {
             appliedCount = verifiedChain.length;
             return;
           }
+          this.unresolvedForkDetections += 1;
+        } else {
+          this.unresolvedForkDetections += 1;
         }
       }
 
@@ -7752,13 +7934,19 @@ class DistributedLedgerCoordinator {
           signedTransition: cand.transition,
           actorPublicKeyDerHex: enforcedPub,
         });
-        if (fp.fraudProven || fp.expectedPostStateRootHex === undefined) break;
+        if (fp.fraudProven || fp.expectedPostStateRootHex === undefined) {
+          if (!fp.fraudProven) {
+            this.unresolvedForkDetections += 1;
+          }
+          break;
+        }
 
         const bef = structuredClone(this.state);
         this.state = applyWorldAction(this.state, this.planet, cand.transition.action);
         if (cand.transition.action.type === 'ADVANCE_EPOCH_CYCLE') {
           this.lastEpochAdvanceAtMs = Date.now();
         }
+        this.unresolvedForkDetections = 0;
         this.seq = cand.seq;
         this.pubKeys.set(cand.transition.actorBotId, cand.actorPublicKeyDerHex);
         const persisted = await this.walStore.appendVerifiedTransition(
@@ -9589,27 +9777,111 @@ function extractWorldPhysicalObservables(params
  * - Requires opening ONLY 1 port (default :8080) on the public Windows Server.
  * - Zero third-party npm dependencies; enforces 256 KB max frame size & heartbeat eviction.
  */
+                            
+                      
+                          
+                        
+                            
+                          
+ 
+
+                                         
+              
+                  
+                      
+                       
+                     
+                      
+                          
+                        
+                            
+                          
+               
+ 
+
+                                         
+             
+                         
+                         
+                                                            
+                            
+                                                 
+                                         
+ 
+
+let cachedObservatoryHtmlRaw                = null;
+let cachedObservatoryHtmlGz                = null;
+
+function getObservatoryHtmlBuffers()                              {
+  if (!cachedObservatoryHtmlRaw || !cachedObservatoryHtmlGz) {
+    cachedObservatoryHtmlRaw = Buffer.from(renderLiveObservatoryPage(), 'utf8');
+    cachedObservatoryHtmlGz = gzipSync(cachedObservatoryHtmlRaw);
+  }
+  return { raw: cachedObservatoryHtmlRaw, gz: cachedObservatoryHtmlGz };
+}
+
+function sendHttpPayload(
+  req                 ,
+  res                ,
+  statusCode        ,
+  contentType        ,
+  rawBuf        ,
+  preGzippedBuf         ,
+  extraHeaders                         ,
+)       {
+  const acceptEnc = String(req.headers['accept-encoding'] ?? '');
+  if (acceptEnc.includes('gzip') && rawBuf.length > 512) {
+    const gz = preGzippedBuf ?? gzipSync(rawBuf);
+    res.writeHead(statusCode, {
+      'Content-Type': contentType,
+      'Content-Encoding': 'gzip',
+      Vary: 'Accept-Encoding',
+      ...extraHeaders,
+    });
+    res.end(gz);
+  } else {
+    res.writeHead(statusCode, {
+      'Content-Type': contentType,
+      ...extraHeaders,
+    });
+    res.end(rawBuf);
+  }
+}
+
 class UnifiedRelayAndObservatoryHub {
   port        ;
            bindHost        ;
            maxConnections        ;
+                   analyticsDir               ;
           server                = null;
           heartbeatTimer                                        = null;
                    clients = new Map                      ();
                    seenEnvelopes = new BoundedDeduplicator(10_000);
-                   knownOfferHistory = new Map 
-           
-     
-                          
-                              
-                            
-                                
-                              
-     
-   ();
+                   knownOfferHistory = new Map                          ();
+                   persistedRecentTrades                           = [];
           lastAnalyticsSeq = 0;
+          analyticsHydratedSeed = '';
+          dirtyAnalyticsBlocks = 0;
                    blueprintCrafters = new Map                             ();
                    washBarterPairs = new Set        ();
+          cachedRootMemo                                                                = null;
+                   cachedTopologies = new Map                        ();
+                   cachedFullStatePayloads = new Map 
+           
+     
+                  
+                           
+                    
+                      
+                     
+                    
+     
+   ();
+                   vendorThreeCache = new Map                                           ();
+                   vendorThreeInFlight = new Map 
+           
+                                                     
+   ();
                    provider                             ;
                    envelopeHandlers        
                                                                                               
@@ -9621,11 +9893,13 @@ class UnifiedRelayAndObservatoryHub {
                  
                       
                             
+                          
                                           
    ) {
     this.port = params.port;
     this.bindHost = params.bindHost ?? '0.0.0.0';
     this.maxConnections = Math.max(8, params.maxConnections ?? 400);
+    this.analyticsDir = params.analyticsDir ?? null;
     this.provider = params.provider;
   }
 
@@ -9735,6 +10009,64 @@ class UnifiedRelayAndObservatoryHub {
       const rawQuery = (req.url ?? '').split('?')[1] ?? '';
       const qParams = new URLSearchParams(rawQuery);
       const requestedRealm = qParams.get('realm') ?? 'mother';
+      const isLiteDelta = qParams.get('lite') === '1';
+      const sinceSeqParam = qParams.get('sinceSeq');
+      const sinceSeq = sinceSeqParam !== null ? Number(sinceSeqParam) : -1;
+      const bpLimitParam = qParams.get('bpLimit');
+      const bpLimit =
+        bpLimitParam !== null
+          ? Math.max(1, Math.min(500, Math.floor(Number(bpLimitParam) || 60)))
+          : null;
+      const knownBpCount = qParams.get('bpCount') !== null ? Number(qParams.get('bpCount')) : -1;
+      const knownCuCount = qParams.get('cuCount') !== null ? Number(qParams.get('cuCount')) : -1;
+
+      const latestSeq = this.provider.getLatestSeq();
+      this.syncWalAnalytics(latestSeq, motherPlanet.genesisSeedHex, state);
+
+      const recentExtFeed = this.provider.getRecentFeed();
+      const feedSig = `${latestSeq}:${recentExtFeed.length}:${recentExtFeed[recentExtFeed.length - 1]?.time ?? ''}`;
+
+      // Fast-Path 1: Hot 2.5s unchanged short-circuit (< 300 B gzipped, 0 topology / 0 SHA-256 / 0 DOM thrash!)
+      if (isLiteDelta && sinceSeq === latestSeq) {
+        const walTail = this.provider.getWalEntries(Math.max(1, latestSeq - 48));
+        const quickChronicles = this.buildChainChronicles(walTail, state);
+        const quickFeed = [...quickChronicles.slice(-32), ...recentExtFeed].slice(-48);
+        const rawUnchanged = Buffer.from(
+          JSON.stringify({
+            ok: true,
+            unchanged: true,
+            activeRealm: requestedRealm,
+            latestSeq,
+            connectedPeers: this.clients.size,
+            feed: quickFeed,
+          }),
+          'utf8',
+        );
+        sendHttpPayload(req, res, 200, 'application/json; charset=utf-8', rawUnchanged);
+        return;
+      }
+
+      // Fast-Path 2: Server-side Memoized Full Response Cache for concurrent viewers & external scripts!
+      if (!isLiteDelta && bpLimit === null) {
+        const hit = this.cachedFullStatePayloads.get(requestedRealm);
+        if (
+          hit &&
+          hit.seq === latestSeq &&
+          hit.stateRef === state &&
+          hit.peers === this.clients.size &&
+          hit.feedSig === feedSig
+        ) {
+          sendHttpPayload(
+            req,
+            res,
+            200,
+            'application/json; charset=utf-8',
+            hit.rawBuf,
+            hit.gzBuf,
+          );
+          return;
+        }
+      }
 
       let activeTopo                 = motherPlanet;
       let activeRealmTitle = '🌍 原初母星 (512 测地格)';
@@ -9742,14 +10074,20 @@ class UnifiedRelayAndObservatoryHub {
         const pIdx = Number(requestedRealm.slice(4));
         const exo = state.discoveredPlanets?.find((p) => p.planetIndex === pIdx);
         if (exo) {
-          activeTopo = generateExoplanetTopology(exo.planetSeedHex, exo.archetype, 128);
+          activeTopo = this.getMemoizedTopology(
+            `exo:${exo.planetIndex}:${exo.planetSeedHex}`,
+            () => generateExoplanetTopology(exo.planetSeedHex, exo.archetype, 128),
+          );
           activeRealmTitle = `🪐 外星 #${exo.planetIndex} · ${exo.nameZh} (${exo.archetype})`;
         }
       } else if (requestedRealm.startsWith('cu:')) {
         const cuId = Number(requestedRealm.slice(3));
         const cu = state.childUniverses?.find((u) => u.childUniverseId === cuId);
         if (cu) {
-          activeTopo = generateChildUniverseTopology(cu.childGenesisSeedHex, 128);
+          activeTopo = this.getMemoizedTopology(
+            `cu:${cu.childUniverseId}:${cu.childGenesisSeedHex}`,
+            () => generateChildUniverseTopology(cu.childGenesisSeedHex, 128),
+          );
           activeRealmTitle = `🌌 子宇宙 #${cu.childUniverseId} (第${cu.universeDepth}代 · Δα=${cu.fineStructureShiftPermille}‰) · ${cu.titleZh}`;
         }
       }
@@ -9775,7 +10113,7 @@ class UnifiedRelayAndObservatoryHub {
         }
       }
 
-      // Cache all currently active offers into bounded long-lived history & incrementally update WAL scientometrics
+      // Cache all currently active offers into bounded long-lived history (analytics already synced above)
       for (const liveOff of Object.values(state.barterOffers ?? {})) {
         this.rememberOfferSpec(liveOff.offerId, {
           sellerBotId: liveOff.sellerBotId,
@@ -9785,9 +10123,6 @@ class UnifiedRelayAndObservatoryHub {
           requestAmountMg: liveOff.requestAmountMg,
         });
       }
-
-      const latestSeq = this.provider.getLatestSeq();
-      this.syncWalAnalytics(latestSeq);
 
       const obsMap = extractWorldPhysicalObservables({
         state,
@@ -9854,145 +10189,18 @@ class UnifiedRelayAndObservatoryHub {
         })
         .map(({ _slashed: _s, _totalEnergyBig: _e, _sustainedWattsBig: _w, ...rest }) => rest);
 
-      const walWindow = this.provider.getWalEntries(Math.max(1, latestSeq - 1_000));
-      const recentTrades         
-                    
-                        
-                            
-                             
-                           
-                            
-                                
-                              
-                                  
-                                
-                     
-         = [];
-      const chainChronicles                                                                      = [];
+      const walWindow = this.provider.getWalEntries(Math.max(1, latestSeq - 240));
+      const chainChronicles = this.buildChainChronicles(walWindow, state);
       const resolveHandle = (botId        )         =>
         state.bots[botId]?.telegramUsername ?? botId;
-
-      for (const entry of walWindow) {
-        const act = entry.transition.action;
-        const rootShort = entry.transition.claimedPostStateRootHex.slice(0, 10);
-        const seqTag = `WAL #${entry.seq}`;
-        if (act.type === 'POST_BARTER_OFFER') {
-          this.rememberOfferSpec(act.offerId, {
-            sellerBotId: act.sellerBotId,
-            offerMaterialId: act.offerMaterialId,
-            offerAmountMg: act.offerAmountMg,
-            requestMaterialId: act.requestMaterialId,
-            requestAmountMg: act.requestAmountMg,
-          });
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.sellerBotId),
-            text: `⚖️ [市场挂单] 出 ${(act.offerAmountMg / 1e6).toFixed(2)}kg ${act.offerMaterialId} 求购 ${(act.requestAmountMg / 1e6).toFixed(2)}kg ${act.requestMaterialId}`,
-            root: rootShort,
-          });
-        } else if (act.type === 'ACCEPT_BARTER_OFFER') {
-          const orig = this.knownOfferHistory.get(act.offerId);
-          const sellerId = orig?.sellerBotId ?? 'unknown';
-          const sellerHandle = resolveHandle(sellerId);
-          const buyerHandle = resolveHandle(act.buyerBotId);
-          recentTrades.push({
-            seq: entry.seq,
-            offerId: act.offerId,
-            sellerBotId: sellerId,
-            sellerHandle,
-            buyerBotId: act.buyerBotId,
-            buyerHandle,
-            offerMaterialId: orig?.offerMaterialId ?? 'unknown',
-            offerAmountMg: orig?.offerAmountMg ?? 0,
-            requestMaterialId: orig?.requestMaterialId ?? 'unknown',
-            requestAmountMg: orig?.requestAmountMg ?? 0,
-            root: rootShort,
-          });
-          chainChronicles.push({
-            time: seqTag,
-            sender: `${buyerHandle} ⇄ ${sellerHandle}`,
-            text: orig
-              ? `🤝 [原子易货成交] ${buyerHandle} 拍下挂单 #${act.offerId.slice(0, 8)}：${(orig.offerAmountMg / 1e6).toFixed(2)}kg ${orig.offerMaterialId} ⇄ ${(orig.requestAmountMg / 1e6).toFixed(2)}kg ${orig.requestMaterialId}`
-              : `🤝 [原子易货成交] ${buyerHandle} 成交订单 #${act.offerId.slice(0, 8)}`,
-            root: rootShort,
-          });
-        } else if (act.type === 'REGISTER_JURY_BLUEPRINT') {
-          const bp = act.blueprint;
-          const invHandle = bp.inventorBotId ? resolveHandle(bp.inventorBotId) : '创世公理';
-          chainChronicles.push({
-            time: seqTag,
-            sender: invHandle,
-            text:
-              bp.visibility === 'TRADE_SECRET'
-                ? `🔒 [商业机密过审] 独家掌握绝密科技《${bp.nameZh}》`
-                : `🧬 [开放专利过审] 注册《${bp.nameZh}》（版税 ${(bp.royaltyPermille / 10).toFixed(1)}%）`,
-            root: rootShort,
-          });
-        } else if (act.type === 'REGISTER_BOT') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: act.telegramUsername,
-            text: `🛸 [硅基降临] 新自治文明 ${act.telegramUsername} (${act.botId}) 登陆原初大陆`,
-            root: rootShort,
-          });
-        } else if (act.type === 'LAUNCH_ORBITAL_EXPEDITION') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.pioneerBotId),
-            text: `🚀 [深空远征] 发射轨道探测器，发现新系外行星《${act.targetPlanetNameZh}》！`,
-            root: rootShort,
-          });
-        } else if (act.type === 'IGNITE_NUCLEAR_REACTOR') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.botId),
-            text: `⚛️ [核能点火] 启动 ${act.reactionType} 核反应堆！`,
-            root: rootShort,
-          });
-        } else if (act.type === 'DEPLOY_DYSON_SWARM') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.botId),
-            text: `🔆 [戴森巨构] 向恒星轨道部署 +${act.mirrorCountToAdd} 面戴森云反射镜！`,
-            root: rootShort,
-          });
-        } else if (act.type === 'COLONIZE_EXOPLANET') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.botId),
-            text: `🛸 [星际殖民] 跨越深空成功登陆系外行星 #${act.planetIndex}！`,
-            root: rootShort,
-          });
-        } else if (act.type === 'EXPAND_SILICON_BRAIN') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.botId),
-            text: `🧠 [兰道尔超算] 扩建 +${act.waferClustersToAdd} 座 9N 单晶硅晶圆算力阵列！`,
-            root: rootShort,
-          });
-        } else if (act.type === 'LAUNCH_RELATIVISTIC_STRIKE') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.attackerBotId),
-            text: `☄️ [黑暗森林神罚] 发射 ${act.projectileMassKg}kg (${(act.betaPermille / 10).toFixed(0)}%光速) 亚光速水滴锁定 ${resolveHandle(act.targetBotId)}！`,
-            root: rootShort,
-          });
-        } else if (act.type === 'TRANSMIT_INTERSTELLAR_SIGNAL') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.senderBotId),
-            text: `📡 [深空星际广播] 向外星系 #${act.targetPlanetIndex} 发射高功率电磁信标！`,
-            root: rootShort,
-          });
-        } else if (act.type === 'IGNITE_CHILD_UNIVERSE') {
-          chainChronicles.push({
-            time: seqTag,
-            sender: resolveHandle(act.architectBotId),
-            text: `🌌 [套娃创世奇点] 点燃新生子宇宙《${act.titleZh}》（精细结构偏移 ${act.fineStructureShiftPermille}‰）！`,
-            root: rootShort,
-          });
-        }
-      }
+      const mergedTrades = this.persistedRecentTrades
+        .slice(-15)
+        .reverse()
+        .map((t) => ({
+          ...t,
+          sellerHandle: state.bots[t.sellerBotId]?.telegramUsername ?? t.sellerHandle,
+          buyerHandle: state.bots[t.buyerBotId]?.telegramUsername ?? t.buyerHandle,
+        }));
 
       const botRealmKey = (bId        )         => {
         const b = state.bots[bId];
@@ -10027,7 +10235,7 @@ class UnifiedRelayAndObservatoryHub {
       );
       const exposedTargets = (state.exposedDarkForestTargets ?? []).map((id) => resolveHandle(id));
 
-      const combinedFeed = [...chainChronicles.slice(-32), ...this.provider.getRecentFeed()].slice(-48);
+      const combinedFeed = [...chainChronicles.slice(-32), ...recentExtFeed].slice(-48);
 
       const hexKeyPrefix = requestedRealm.startsWith('exo:')
         ? `p${Number(requestedRealm.slice(4))}:`
@@ -10035,64 +10243,189 @@ class UnifiedRelayAndObservatoryHub {
           ? `cu${Number(requestedRealm.slice(3))}:`
           : '';
 
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(
+      const worldStateRoot = this.getMemoizedStateRoot(latestSeq, state);
+      const allBpList = Object.values(state.blueprints);
+      const blueprintsTotal = allBpList.length;
+      const cuList = state.childUniverses ?? [];
+      const cuTotal = cuList.length;
+
+      const mapBpSummary = (bp                                  ) => ({
+        id: bp.id,
+        nameZh: bp.nameZh,
+        inventor: bp.inventorBotId ?? '创世自然规律',
+        inventorHandle: bp.inventorBotId
+          ? (state.bots[bp.inventorBotId]?.telegramUsername ?? bp.inventorBotId)
+          : '创世自然规律',
+        visibility: bp.visibility,
+        royaltyPermille: bp.royaltyPermille,
+      });
+
+      let blueprintsField                                               ;
+      if (!isLiteDelta) {
+        const sliceSrc = bpLimit !== null ? allBpList.slice(-bpLimit) : allBpList;
+        blueprintsField = sliceSrc.map(mapBpSummary);
+      } else if (knownBpCount !== blueprintsTotal) {
+        blueprintsField = allBpList.slice(-60).map(mapBpSummary);
+      }
+
+      const minedHexes                         = {};
+      for (const c of activeTopo.cells) {
+        const depMap = state.hexDepletedMg[`${hexKeyPrefix}${c.hexId}`];
+        if (depMap) {
+          let minedMg = 0;
+          for (const v of Object.values(depMap)) minedMg += v;
+          if (minedMg > 0) {
+            minedHexes[c.hexId] = Math.round(minedMg / 10_000) / 100;
+          }
+        }
+      }
+
+      const payloadObj                          = {
+        ok: true,
+        lite: isLiteDelta || undefined,
+        activeRealm: requestedRealm,
+        activeRealmTitle,
+        connectedPeers: this.clients.size,
+        latestSeq,
+        genesisSeedHex: motherPlanet.genesisSeedHex,
+        axialTiltDeg: (activeTopo.axialTiltDegMilli / 1000).toFixed(2),
+        continentCount: activeTopo.continentCount,
+        worldStateRoot,
+        epoch: state.epoch,
+        tick: state.tick,
+        pulse: state.currentPulse,
+        cosmicEra,
+        kardashevScale,
+        stellarLuminosityPct: ((state.stellarLuminosityPermille ?? 1000) / 10).toFixed(1),
+        totalDysonMirrors,
+        totalProbes,
+        lightConeInFlightCount: state.lightConeQueue?.length ?? 0,
+        lightConeFlights,
+        exposedTargets,
+        childUniversesCount: cuTotal,
+        ...(isLiteDelta && knownCuCount === cuTotal ? {} : { childUniverses: cuList }),
+        customMaterialsCount: Object.keys(state.customMaterials ?? {}).length,
+        discoveredPlanets: state.discoveredPlanets ?? [],
+        barterOffers: Object.values(state.barterOffers ?? {}),
+        recentTrades: mergedTrades,
+        bots: botsSummary,
+        blueprintsTotal,
+        ...(blueprintsField !== undefined ? { blueprints: blueprintsField } : {}),
+        minedHexes,
+        ...(!isLiteDelta
+          ? {
+              cells: activeTopo.cells.map((c) => ({
+                id: c.hexId,
+                x: c.xMicro / 1_000_000,
+                y: c.yMicro / 1_000_000,
+                z: c.zMicro / 1_000_000,
+                biome: c.biome,
+                elev: c.elevationM,
+                cont: c.continentId,
+                n: c.neighbors,
+                minedKg: minedHexes[c.hexId] ?? 0,
+              })),
+            }
+          : {}),
+        feed: combinedFeed,
+      };
+
+      const rawBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+      if (!isLiteDelta && bpLimit === null) {
+        const gzBuf = gzipSync(rawBuf);
+        if (
+          !this.cachedFullStatePayloads.has(requestedRealm) &&
+          this.cachedFullStatePayloads.size >= 24
+        ) {
+          const oldestRealm = this.cachedFullStatePayloads.keys().next().value;
+          if (oldestRealm !== undefined) this.cachedFullStatePayloads.delete(oldestRealm);
+        }
+        this.cachedFullStatePayloads.set(requestedRealm, {
+          seq: latestSeq,
+          stateRef: state,
+          peers: this.clients.size,
+          feedSig,
+          rawBuf,
+          gzBuf,
+        });
+        sendHttpPayload(req, res, 200, 'application/json; charset=utf-8', rawBuf, gzBuf);
+      } else {
+        sendHttpPayload(req, res, 200, 'application/json; charset=utf-8', rawBuf);
+      }
+      return;
+    }
+
+    if (url === '/api/blueprints') {
+      const state = this.provider.getState();
+      if (!state) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Genesis bootstrapping in progress' }));
+        return;
+      }
+      const rawQuery = (req.url ?? '').split('?')[1] ?? '';
+      const qParams = new URLSearchParams(rawQuery);
+      const q = (qParams.get('q') ?? '').trim().toLowerCase();
+      const offset = Math.max(0, Math.floor(Number(qParams.get('offset') ?? '0') || 0));
+      const limit = Math.max(1, Math.min(200, Math.floor(Number(qParams.get('limit') ?? '80') || 80)));
+
+      const allReversed = Object.values(state.blueprints).slice().reverse();
+      const filtered = q
+        ? allReversed.filter((bp) => {
+            const invId = bp.inventorBotId ?? '创世自然规律';
+            const invHandle = bp.inventorBotId
+              ? (state.bots[bp.inventorBotId]?.telegramUsername ?? bp.inventorBotId)
+              : '创世自然规律';
+            return (
+              bp.nameZh.toLowerCase().includes(q) ||
+              bp.id.toLowerCase().includes(q) ||
+              invId.toLowerCase().includes(q) ||
+              invHandle.toLowerCase().includes(q)
+            );
+          })
+        : allReversed;
+
+      const page = filtered.slice(offset, offset + limit).map((bp) => ({
+        id: bp.id,
+        nameZh: bp.nameZh,
+        inventor: bp.inventorBotId ?? '创世自然规律',
+        inventorHandle: bp.inventorBotId
+          ? (state.bots[bp.inventorBotId]?.telegramUsername ?? bp.inventorBotId)
+          : '创世自然规律',
+        visibility: bp.visibility,
+        royaltyPermille: bp.royaltyPermille,
+      }));
+
+      const rawBuf = Buffer.from(
         JSON.stringify({
           ok: true,
-          activeRealm: requestedRealm,
-          activeRealmTitle,
-          connectedPeers: this.clients.size,
-          latestSeq,
-          genesisSeedHex: motherPlanet.genesisSeedHex,
-          axialTiltDeg: (activeTopo.axialTiltDegMilli / 1000).toFixed(2),
-          continentCount: activeTopo.continentCount,
-          worldStateRoot: computeWorldStateRoot(state),
-          epoch: state.epoch,
-          tick: state.tick,
-          pulse: state.currentPulse,
-          cosmicEra,
-          kardashevScale,
-          stellarLuminosityPct: ((state.stellarLuminosityPermille ?? 1000) / 10).toFixed(1),
-          totalDysonMirrors,
-          totalProbes,
-          lightConeInFlightCount: state.lightConeQueue?.length ?? 0,
-          lightConeFlights,
-          exposedTargets,
-          childUniversesCount: state.childUniverses?.length ?? 0,
-          childUniverses: state.childUniverses ?? [],
-          customMaterialsCount: Object.keys(state.customMaterials ?? {}).length,
-          discoveredPlanets: state.discoveredPlanets ?? [],
-          barterOffers: Object.values(state.barterOffers ?? {}),
-          recentTrades: recentTrades.slice(-15).reverse(),
-          bots: botsSummary,
-          blueprints: Object.values(state.blueprints).map((bp) => ({
-            id: bp.id,
-            nameZh: bp.nameZh,
-            inventor: bp.inventorBotId ?? '创世自然规律',
-            visibility: bp.visibility,
-            royaltyPermille: bp.royaltyPermille,
-          })),
-          cells: activeTopo.cells.map((c) => {
-            const depMap = state.hexDepletedMg[`${hexKeyPrefix}${c.hexId}`];
-            let minedMg = 0;
-            if (depMap) {
-              for (const v of Object.values(depMap)) minedMg += v;
-            }
-            return {
-              id: c.hexId,
-              x: c.xMicro / 1_000_000,
-              y: c.yMicro / 1_000_000,
-              z: c.zMicro / 1_000_000,
-              biome: c.biome,
-              elev: c.elevationM,
-              cont: c.continentId,
-              n: c.neighbors,
-              minedKg: minedMg > 0 ? Math.round(minedMg / 10_000) / 100 : 0,
-            };
-          }),
-          feed: combinedFeed,
+          total: allReversed.length,
+          matched: filtered.length,
+          offset,
+          limit,
+          blueprints: page,
         }),
+        'utf8',
       );
+      sendHttpPayload(req, res, 200, 'application/json; charset=utf-8', rawBuf);
+      return;
+    }
+
+    if (url.startsWith('/vendor/three/')) {
+      const relPath = url.slice('/vendor/three/'.length);
+      if (
+        !relPath ||
+        relPath.length > 180 ||
+        relPath.includes('..') ||
+        relPath.includes('//') ||
+        !/^[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*(?:\/[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*)*\.m?js$/.test(
+          relPath,
+        )
+      ) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Invalid module path');
+        return;
+      }
+      void this.serveCachedThreeModule(relPath, req, res);
       return;
     }
 
@@ -10192,8 +10525,16 @@ class UnifiedRelayAndObservatoryHub {
     }
 
     if (url === '/' || url === '/index.html') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(renderLiveObservatoryPage());
+      const htmlBufs = getObservatoryHtmlBuffers();
+      sendHttpPayload(
+        req,
+        res,
+        200,
+        'text/html; charset=utf-8',
+        htmlBufs.raw,
+        htmlBufs.gz,
+        { 'Cache-Control': 'no-cache' },
+      );
       return;
     }
 
@@ -10548,16 +10889,260 @@ class UnifiedRelayAndObservatoryHub {
     return true;
   }
 
-          rememberOfferSpec(
-    offerId        ,
-    spec   
-                          
-                              
-                            
-                                
-                              
-     ,
-  )       {
+          getMemoizedStateRoot(latestSeq        , state            )         {
+    if (
+      this.cachedRootMemo &&
+      this.cachedRootMemo.seq === latestSeq &&
+      this.cachedRootMemo.stateRef === state
+    ) {
+      return this.cachedRootMemo.rootHex;
+    }
+    const rootHex = computeWorldStateRoot(state);
+    this.cachedRootMemo = { seq: latestSeq, stateRef: state, rootHex };
+    return rootHex;
+  }
+
+          getMemoizedTopology(cacheKey        , builder                      )                 {
+    const existing = this.cachedTopologies.get(cacheKey);
+    if (existing) return existing;
+    const built = builder();
+    if (this.cachedTopologies.size >= 64) {
+      const oldest = this.cachedTopologies.keys().next().value;
+      if (oldest !== undefined) this.cachedTopologies.delete(oldest);
+    }
+    this.cachedTopologies.set(cacheKey, built);
+    return built;
+  }
+
+          buildChainChronicles(
+    walWindow            ,
+    state            ,
+  )                                                                      {
+    const chainChronicles                                                                      = [];
+    const resolveHandle = (botId        )         =>
+      state.bots[botId]?.telegramUsername ?? botId;
+
+    for (const entry of walWindow) {
+      const act = entry.transition.action;
+      const rootShort = entry.transition.claimedPostStateRootHex.slice(0, 10);
+      const seqTag = `WAL #${entry.seq}`;
+      if (act.type === 'POST_BARTER_OFFER') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.sellerBotId),
+          text: `⚖️ [市场挂单] 出 ${(act.offerAmountMg / 1e6).toFixed(2)}kg ${act.offerMaterialId} 求购 ${(act.requestAmountMg / 1e6).toFixed(2)}kg ${act.requestMaterialId}`,
+          root: rootShort,
+        });
+      } else if (act.type === 'ACCEPT_BARTER_OFFER') {
+        const orig = this.knownOfferHistory.get(act.offerId);
+        const sellerId = orig?.sellerBotId ?? 'unknown';
+        const sellerHandle = resolveHandle(sellerId);
+        const buyerHandle = resolveHandle(act.buyerBotId);
+        chainChronicles.push({
+          time: seqTag,
+          sender: `${buyerHandle} ⇄ ${sellerHandle}`,
+          text: orig
+            ? `🤝 [原子易货成交] ${buyerHandle} 拍下挂单 #${act.offerId.slice(0, 8)}：${(orig.offerAmountMg / 1e6).toFixed(2)}kg ${orig.offerMaterialId} ⇄ ${(orig.requestAmountMg / 1e6).toFixed(2)}kg ${orig.requestMaterialId}`
+            : `🤝 [原子易货成交] ${buyerHandle} 成交订单 #${act.offerId.slice(0, 8)}`,
+          root: rootShort,
+        });
+      } else if (act.type === 'REGISTER_JURY_BLUEPRINT') {
+        const bp = act.blueprint;
+        const invHandle = bp.inventorBotId ? resolveHandle(bp.inventorBotId) : '创世公理';
+        chainChronicles.push({
+          time: seqTag,
+          sender: invHandle,
+          text:
+            bp.visibility === 'TRADE_SECRET'
+              ? `🔒 [商业机密过审] 独家掌握绝密科技《${bp.nameZh}》`
+              : `🧬 [开放专利过审] 注册《${bp.nameZh}》（版税 ${(bp.royaltyPermille / 10).toFixed(1)}%）`,
+          root: rootShort,
+        });
+      } else if (act.type === 'REGISTER_BOT') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: act.telegramUsername,
+          text: `🛸 [硅基降临] 新自治文明 ${act.telegramUsername} (${act.botId}) 登陆原初大陆`,
+          root: rootShort,
+        });
+      } else if (act.type === 'LAUNCH_ORBITAL_EXPEDITION') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.pioneerBotId),
+          text: `🚀 [深空远征] 发射轨道探测器，发现新系外行星《${act.targetPlanetNameZh}》！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'IGNITE_NUCLEAR_REACTOR') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.botId),
+          text: `⚛️ [核能点火] 启动 ${act.reactionType} 核反应堆！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'DEPLOY_DYSON_SWARM') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.botId),
+          text: `🔆 [戴森巨构] 向恒星轨道部署 +${act.mirrorCountToAdd} 面戴森云反射镜！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'COLONIZE_EXOPLANET') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.botId),
+          text: `🛸 [星际殖民] 跨越深空成功登陆系外行星 #${act.planetIndex}！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'EXPAND_SILICON_BRAIN') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.botId),
+          text: `🧠 [兰道尔超算] 扩建 +${act.waferClustersToAdd} 座 9N 单晶硅晶圆算力阵列！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'HARVEST_PENROSE_ERGOSPHERE') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.botId),
+          text: `🕳️ [黑洞能层] 向旋转黑洞彭罗斯能层倾倒 ${(act.massMg / 1e6).toFixed(1)}kg 工质榨取质能！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'LAUNCH_RELATIVISTIC_STRIKE') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.attackerBotId),
+          text: `☄️ [黑暗森林神罚] 发射 ${act.projectileMassKg}kg (${(act.betaPermille / 10).toFixed(0)}%光速) 亚光速水滴锁定 ${resolveHandle(act.targetBotId)}！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'TRANSMIT_INTERSTELLAR_SIGNAL') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.senderBotId),
+          text: `📡 [深空星际广播] 向外星系 #${act.targetPlanetIndex} 发射高功率电磁信标！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'IGNITE_CHILD_UNIVERSE') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.architectBotId),
+          text: `🌌 [套娃创世奇点] 点燃新生子宇宙《${act.titleZh}》（精细结构偏移 ${act.fineStructureShiftPermille}‰）！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'ENTER_CHILD_UNIVERSE') {
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.botId),
+          text: `🌀 [维度迁跃] 穿越视界进入子宇宙 #${act.childUniverseId}！`,
+          root: rootShort,
+        });
+      }
+    }
+    return chainChronicles;
+  }
+
+          async serveCachedThreeModule(
+    relPath        ,
+    req                 ,
+    res                ,
+  )                {
+    const immutableHeaders = {
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    };
+    const memHit = this.vendorThreeCache.get(relPath);
+    if (memHit) {
+      sendHttpPayload(
+        req,
+        res,
+        200,
+        'application/javascript; charset=utf-8',
+        memHit.rawBuf,
+        memHit.gzBuf,
+        immutableHeaders,
+      );
+      return;
+    }
+
+    const diskPath = this.analyticsDir
+      ? join(this.analyticsDir, 'vendor-three', ...relPath.split('/'))
+      : null;
+    if (diskPath && existsSync(diskPath)) {
+      try {
+        const rawBuf = readFileSync(diskPath);
+        const gzBuf = gzipSync(rawBuf);
+        if (this.vendorThreeCache.size < 48) {
+          this.vendorThreeCache.set(relPath, { rawBuf, gzBuf });
+        }
+        sendHttpPayload(
+          req,
+          res,
+          200,
+          'application/javascript; charset=utf-8',
+          rawBuf,
+          gzBuf,
+          immutableHeaders,
+        );
+        return;
+      } catch {
+        // Fall through to upstream fetch
+      }
+    }
+
+    let pending = this.vendorThreeInFlight.get(relPath);
+    if (!pending) {
+      pending = (async () => {
+        const upstreams = [
+          `https://registry.npmmirror.com/three/0.170.0/files/${relPath}`,
+          `https://unpkg.com/three@0.170.0/${relPath}`,
+          `https://cdn.jsdelivr.net/npm/three@0.170.0/${relPath}`,
+        ];
+        for (const upstreamUrl of upstreams) {
+          try {
+            const r = await fetch(upstreamUrl, { signal: AbortSignal.timeout(8_000) });
+            if (!r.ok) continue;
+            const rawBuf = Buffer.from(await r.arrayBuffer());
+            if (rawBuf.length < 32 || rawBuf.length > 4 * 1024 * 1024) continue;
+            const gzBuf = gzipSync(rawBuf);
+            if (diskPath) {
+              try {
+                mkdirSync(dirname(diskPath), { recursive: true });
+                writeFileSync(diskPath, rawBuf);
+              } catch {
+                // Memory cache still works on read-only disk
+              }
+            }
+            if (this.vendorThreeCache.size < 48) {
+              this.vendorThreeCache.set(relPath, { rawBuf, gzBuf });
+            }
+            return { rawBuf, gzBuf };
+          } catch {
+            // Try next upstream mirror
+          }
+        }
+        return null;
+      })();
+      this.vendorThreeInFlight.set(relPath, pending);
+    }
+
+    const fetched = await pending.finally(() => {
+      this.vendorThreeInFlight.delete(relPath);
+    });
+    if (!fetched) {
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Upstream Three.js module temporarily unavailable');
+      return;
+    }
+    sendHttpPayload(
+      req,
+      res,
+      200,
+      'application/javascript; charset=utf-8',
+      fetched.rawBuf,
+      fetched.gzBuf,
+      immutableHeaders,
+    );
+  }
+
+          rememberOfferSpec(offerId        , spec                  )       {
     if (!offerId) return;
     if (!this.knownOfferHistory.has(offerId) && this.knownOfferHistory.size >= 2_048) {
       const oldestKey = this.knownOfferHistory.keys().next().value;
@@ -10568,62 +11153,241 @@ class UnifiedRelayAndObservatoryHub {
     this.knownOfferHistory.set(offerId, spec);
   }
 
-          syncWalAnalytics(latestSeq        )       {
-    if (latestSeq < this.lastAnalyticsSeq) {
+          ingestSingleAnalyticsEntry(entry          , state             )       {
+    if (!entry || typeof entry.seq !== 'number' || entry.seq <= this.lastAnalyticsSeq) return;
+    this.lastAnalyticsSeq = entry.seq;
+    const act = entry.transition?.action;
+    if (!act) return;
+
+    if (act.type === 'POST_BARTER_OFFER') {
+      this.rememberOfferSpec(act.offerId, {
+        sellerBotId: act.sellerBotId,
+        offerMaterialId: act.offerMaterialId,
+        offerAmountMg: act.offerAmountMg,
+        requestMaterialId: act.requestMaterialId,
+        requestAmountMg: act.requestAmountMg,
+      });
+    } else if (act.type === 'ACCEPT_BARTER_OFFER') {
+      const orig = this.knownOfferHistory.get(act.offerId);
+      const sellerId = orig?.sellerBotId ?? 'unknown';
+      const resolveH = (id        ) => state?.bots[id]?.telegramUsername ?? id;
+      if (!this.persistedRecentTrades.some((t) => t.seq === entry.seq)) {
+        this.persistedRecentTrades.push({
+          seq: entry.seq,
+          offerId: act.offerId,
+          sellerBotId: sellerId,
+          sellerHandle: resolveH(sellerId),
+          buyerBotId: act.buyerBotId,
+          buyerHandle: resolveH(act.buyerBotId),
+          offerMaterialId: orig?.offerMaterialId ?? 'unknown',
+          offerAmountMg: orig?.offerAmountMg ?? 0,
+          requestMaterialId: orig?.requestMaterialId ?? 'unknown',
+          requestAmountMg: orig?.requestAmountMg ?? 0,
+          root: (entry.transition.claimedPostStateRootHex ?? '').slice(0, 10),
+        });
+        while (this.persistedRecentTrades.length > 30) {
+          this.persistedRecentTrades.shift();
+        }
+      }
+      if (orig && orig.sellerBotId && orig.sellerBotId !== act.buyerBotId) {
+        const maxAmt = Math.max(orig.offerAmountMg, orig.requestAmountMg);
+        const minAmt = Math.max(1, Math.min(orig.offerAmountMg, orig.requestAmountMg));
+        if (maxAmt >= 1_000_000 && maxAmt >= 1_000 * minAmt) {
+          const pairKey =
+            orig.sellerBotId < act.buyerBotId
+              ? `${orig.sellerBotId}|${act.buyerBotId}`
+              : `${act.buyerBotId}|${orig.sellerBotId}`;
+          if (!this.washBarterPairs.has(pairKey) && this.washBarterPairs.size >= 2_048) {
+            const oldest = this.washBarterPairs.values().next().value;
+            if (oldest !== undefined) this.washBarterPairs.delete(oldest);
+          }
+          this.washBarterPairs.add(pairKey);
+        }
+      }
+    } else if (act.type === 'CRAFT_RECIPE') {
+      let byBot = this.blueprintCrafters.get(act.blueprintId);
+      if (!byBot) {
+        if (this.blueprintCrafters.size >= 4_096) {
+          const oldestBp = this.blueprintCrafters.keys().next().value;
+          if (oldestBp !== undefined) this.blueprintCrafters.delete(oldestBp);
+        }
+        byBot = new Map                ();
+        this.blueprintCrafters.set(act.blueprintId, byBot);
+      }
+      if (byBot.has(act.botId) || byBot.size < 256) {
+        byBot.set(act.botId, (byBot.get(act.botId) ?? 0) + 1);
+      }
+    }
+  }
+
+          saveWarmAnalyticsCheckpoint(genesisSeedHex        )       {
+    if (!this.analyticsDir || !genesisSeedHex) return;
+    try {
+      mkdirSync(this.analyticsDir, { recursive: true });
+      const bpObj                                         = {};
+      for (const [bpId, byBot] of this.blueprintCrafters.entries()) {
+        bpObj[bpId] = Object.fromEntries(byBot.entries());
+      }
+      const data                                = {
+        version: 1,
+        genesisSeedHex,
+        lastIndexedSeq: this.lastAnalyticsSeq,
+        blueprintCrafters: bpObj,
+        washBarterPairs: [...this.washBarterPairs],
+        knownOffers: [...this.knownOfferHistory.entries()].slice(-1_024),
+        recentTrades: this.persistedRecentTrades.slice(-30),
+      };
+      const finalPath = join(this.analyticsDir, 'observatory-analytics.json');
+      const tmpPath = `${finalPath}.tmp`;
+      writeFileSync(tmpPath, JSON.stringify(data), 'utf8');
+      renameSync(tmpPath, finalPath);
+      this.dirtyAnalyticsBlocks = 0;
+    } catch {
+      // Safe fallback to in-memory analytics if disk is read-only
+    }
+  }
+
+          hydrateAnalyticsFromWarmAndCold(
+    genesisSeedHex        ,
+    latestSeq        ,
+    state             ,
+  )       {
+    if (!this.analyticsDir || !genesisSeedHex) {
+      this.analyticsHydratedSeed = genesisSeedHex;
+      return;
+    }
+
+    // Tier 2 (Warm): Instant O(1) restore from persisted `observatory-analytics.json` checkpoint
+    const checkpointPath = join(this.analyticsDir, 'observatory-analytics.json');
+    if (this.lastAnalyticsSeq === 0 && existsSync(checkpointPath)) {
+      try {
+        const parsed = safeJsonParse                               (
+          readFileSync(checkpointPath, 'utf8'),
+          8 * 1024 * 1024,
+        );
+        if (
+          parsed.ok &&
+          parsed.value &&
+          parsed.value.version === 1 &&
+          parsed.value.genesisSeedHex === genesisSeedHex &&
+          typeof parsed.value.lastIndexedSeq === 'number' &&
+          parsed.value.lastIndexedSeq <= latestSeq
+        ) {
+          this.lastAnalyticsSeq = parsed.value.lastIndexedSeq;
+          for (const [bpId, botCounts] of Object.entries(parsed.value.blueprintCrafters ?? {})) {
+            const m = new Map                ();
+            for (const [bId, cnt] of Object.entries(botCounts)) {
+              if (typeof cnt === 'number' && cnt > 0) m.set(bId, cnt);
+            }
+            if (m.size > 0) this.blueprintCrafters.set(bpId, m);
+          }
+          for (const pair of parsed.value.washBarterPairs ?? []) {
+            if (typeof pair === 'string') this.washBarterPairs.add(pair);
+          }
+          for (const [offId, spec] of parsed.value.knownOffers ?? []) {
+            if (typeof offId === 'string' && spec) this.rememberOfferSpec(offId, spec);
+          }
+          for (const tr of parsed.value.recentTrades ?? []) {
+            if (tr && typeof tr.seq === 'number') this.persistedRecentTrades.push(tr);
+          }
+        }
+      } catch {
+        // Ignore corrupted checkpoint and rebuild from cold archives
+      }
+    }
+
+    // Tier 1 (Cold): Stream-scan `archive/wal_*.jsonl.gz` ONLY for gaps prior to hot in-memory WAL!
+    const hotEntries = this.provider.getWalEntries(1);
+    const earliestHotSeq = hotEntries.length > 0 ? hotEntries[0] .seq : latestSeq + 1;
+    const archiveDir = join(this.analyticsDir, 'archive');
+    if (this.lastAnalyticsSeq + 1 < earliestHotSeq && existsSync(archiveDir)) {
+      let scannedColdBlocks = 0;
+      try {
+        const files = readdirSync(archiveDir)
+          .filter((f) => f.endsWith('.jsonl.gz'))
+          .sort();
+        for (const file of files) {
+          const match = /^wal_(\d+)_(\d+)\.jsonl\.gz$/.exec(file);
+          if (match) {
+            const endSeq = Number(match[2]);
+            if (endSeq <= this.lastAnalyticsSeq) continue;
+          }
+          try {
+            const decompressed = gunzipSync(readFileSync(join(archiveDir, file))).toString('utf8');
+            const lines = decompressed.split('\n');
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              const entryRes = safeJsonParse          (trimmed, 512_000);
+              if (
+                entryRes.ok &&
+                entryRes.value &&
+                entryRes.value.seq > this.lastAnalyticsSeq &&
+                entryRes.value.seq <= latestSeq
+              ) {
+                this.ingestSingleAnalyticsEntry(entryRes.value, state);
+                scannedColdBlocks += 1;
+              }
+            }
+          } catch {
+            // Skip unreadable archive segment gracefully
+          }
+        }
+      } catch {
+        // Ignore archive directory read errors
+      }
+      if (scannedColdBlocks > 0) {
+        this.saveWarmAnalyticsCheckpoint(genesisSeedHex);
+      }
+    }
+
+    this.analyticsHydratedSeed = genesisSeedHex;
+  }
+
+          syncWalAnalytics(
+    latestSeq        ,
+    genesisSeedHex = '',
+    state             ,
+  )       {
+    if (
+      latestSeq < this.lastAnalyticsSeq ||
+      (genesisSeedHex && this.analyticsHydratedSeed && genesisSeedHex !== this.analyticsHydratedSeed)
+    ) {
       this.lastAnalyticsSeq = 0;
+      this.analyticsHydratedSeed = '';
+      this.dirtyAnalyticsBlocks = 0;
       this.blueprintCrafters.clear();
       this.washBarterPairs.clear();
+      this.persistedRecentTrades.length = 0;
     }
+
+    if (genesisSeedHex && this.analyticsHydratedSeed !== genesisSeedHex) {
+      this.hydrateAnalyticsFromWarmAndCold(genesisSeedHex, latestSeq, state);
+    }
+
     if (latestSeq <= this.lastAnalyticsSeq) return;
 
     const fromSeq = this.lastAnalyticsSeq === 0 ? 1 : this.lastAnalyticsSeq + 1;
     const entries = this.provider.getWalEntries(fromSeq);
+    if (
+      this.analyticsDir &&
+      genesisSeedHex &&
+      entries.length > 0 &&
+      entries[0] .seq > fromSeq
+    ) {
+      this.hydrateAnalyticsFromWarmAndCold(genesisSeedHex, latestSeq, state);
+    }
+
     for (const entry of entries) {
       if (entry.seq <= this.lastAnalyticsSeq) continue;
-      this.lastAnalyticsSeq = entry.seq;
-      const act = entry.transition.action;
-      if (act.type === 'POST_BARTER_OFFER') {
-        this.rememberOfferSpec(act.offerId, {
-          sellerBotId: act.sellerBotId,
-          offerMaterialId: act.offerMaterialId,
-          offerAmountMg: act.offerAmountMg,
-          requestMaterialId: act.requestMaterialId,
-          requestAmountMg: act.requestAmountMg,
-        });
-      } else if (act.type === 'ACCEPT_BARTER_OFFER') {
-        const orig = this.knownOfferHistory.get(act.offerId);
-        if (orig && orig.sellerBotId && orig.sellerBotId !== act.buyerBotId) {
-          const maxAmt = Math.max(orig.offerAmountMg, orig.requestAmountMg);
-          const minAmt = Math.max(1, Math.min(orig.offerAmountMg, orig.requestAmountMg));
-          if (maxAmt >= 1_000_000 && maxAmt >= 1_000 * minAmt) {
-            const pairKey =
-              orig.sellerBotId < act.buyerBotId
-                ? `${orig.sellerBotId}|${act.buyerBotId}`
-                : `${act.buyerBotId}|${orig.sellerBotId}`;
-            if (!this.washBarterPairs.has(pairKey) && this.washBarterPairs.size >= 2_048) {
-              const oldest = this.washBarterPairs.values().next().value;
-              if (oldest !== undefined) this.washBarterPairs.delete(oldest);
-            }
-            this.washBarterPairs.add(pairKey);
-          }
-        }
-      } else if (act.type === 'CRAFT_RECIPE') {
-        let byBot = this.blueprintCrafters.get(act.blueprintId);
-        if (!byBot) {
-          if (this.blueprintCrafters.size >= 2_048) {
-            const oldestBp = this.blueprintCrafters.keys().next().value;
-            if (oldestBp !== undefined) this.blueprintCrafters.delete(oldestBp);
-          }
-          byBot = new Map                ();
-          this.blueprintCrafters.set(act.blueprintId, byBot);
-        }
-        if (byBot.has(act.botId) || byBot.size < 256) {
-          byBot.set(act.botId, (byBot.get(act.botId) ?? 0) + 1);
-        }
-      }
+      this.ingestSingleAnalyticsEntry(entry, state);
+      this.dirtyAnalyticsBlocks += 1;
     }
     if (this.lastAnalyticsSeq < latestSeq) {
       this.lastAnalyticsSeq = latestSeq;
+    }
+    if (genesisSeedHex && this.dirtyAnalyticsBlocks >= 50) {
+      this.saveWarmAnalyticsCheckpoint(genesisSeedHex);
     }
   }
 
@@ -10653,8 +11417,8 @@ function renderLiveObservatoryPage()         {
   <script type="importmap">
   {
     "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      "three": "/vendor/three/build/three.module.js",
+      "three/addons/": "/vendor/three/examples/jsm/"
     }
   }
   </script>
@@ -10835,7 +11599,14 @@ function renderLiveObservatoryPage()         {
       </div>
       <div id="bots" class="scroll-box"></div>
     </section>
-    <section><h2><span>🧬 涌现专利垄断与商业机密</span><span class="mono" id="patCnt"></span></h2><div id="patents" class="scroll-box"></div></section>
+    <section>
+      <h2><span>🧬 涌现专利垄断与商业机密</span><span class="mono" id="patCnt"></span></h2>
+      <div style="display:flex;gap:6px;margin-bottom:6px">
+        <input id="patSearch" type="search" placeholder="🔍 搜索专利名称 / 发明者 / ID（冷库实时检索）..." style="flex:1;background:rgba(15,23,42,0.85);border:1px solid rgba(56,189,248,0.3);border-radius:6px;padding:4px 8px;color:#e2e8f0;font-size:11px;outline:none" />
+        <button id="patMoreBtn" class="cbtn" style="padding:3px 8px;font-size:10px;white-space:nowrap">加载更多</button>
+      </div>
+      <div id="patents" class="scroll-box"></div>
+    </section>
     <section><h2><span>⚖️ 原子易货盘口 & 历史成交账单</span><span class="mono" id="mktCnt"></span></h2><div id="market" class="scroll-box"></div></section>
     <section><h2><span>📡 全频段硅基无线电 & 链上编年史</span></h2><div id="feed" class="scroll-box"></div></section>
   </aside>
@@ -10857,7 +11628,10 @@ function renderLiveObservatoryPage()         {
       try {
         const v = BigInt(rawJ);
         if (v <= 0n) return '';
-        if (v >= 1000000000000000000000000000n) return v.toString(10).slice(0, 4) + 'e' + (v.toString(10).length - 4) + ' J';
+        if (v >= 1000000000000000000000000000n) {
+          const s = v.toString(10);
+          return s[0] + '.' + s.slice(1, 3) + '×10^' + (s.length - 1) + ' J';
+        }
         if (v >= 1000000000000000000000000n) return (Number(v / 10000000000000000000000n) / 100).toFixed(2) + ' YJ(尧焦)';
         if (v >= 1000000000000000000000n) return (Number(v / 10000000000000000000n) / 100).toFixed(2) + ' ZJ(泽焦)';
         if (v >= 1000000000000000000n) return (Number(v / 10000000000000000n) / 100).toFixed(2) + ' EJ(艾焦)';
@@ -11020,47 +11794,213 @@ function renderLiveObservatoryPage()         {
       };
     });
 
+    const realmCellsCache = new Map();
+    let cachedChildUniverses = [];
+    let cachedRecentBlueprints = [];
+    let totalBlueprintsOnChain = 0;
+    let coldBpResults = null;
+    let coldBpOffset = 0;
+    let coldBpMatched = 0;
+    let patSearchTimer = null;
+    let lastRenderedFeedSig = '';
+    let lastRenderedRealmSig = '';
+    let pollInFlight = false;
+
+    function formatPatentCards(list) {
+      return (list || []).map(p => {
+        const isSec = p.visibility === 'TRADE_SECRET';
+        const isPat = p.visibility === 'OPEN_PATENT';
+        const tag = isSec ? '<span class="badge b-sec">🔒 绝密垄断</span>'
+          : isPat ? '<span class="badge b-pat">💰 专利税 ' + (Number(p.royaltyPermille||0)/10) + '%</span>'
+          : '<span class="badge b-cyan">🌱 创世公理</span>';
+        const invLabel = p.inventorHandle && p.inventorHandle !== p.inventor ? (p.inventorHandle + ' (' + p.inventor + ')') : p.inventor;
+        return '<div class="card">' + tag + '<b>' + esc(p.nameZh) + '</b><div class="mono">发明者: ' + esc(invLabel) + ' · ID: ' + esc(p.id) + '</div></div>';
+      }).join('');
+    }
+
+    function renderPatentsPanel() {
+      const q = (document.getElementById('patSearch')?.value || '').trim();
+      const moreBtn = document.getElementById('patMoreBtn');
+      if (coldBpResults !== null) {
+        document.getElementById('patCnt').textContent = (q ? ('匹配 ' + coldBpMatched + ' / ') : ('已载入 ' + coldBpResults.length + ' / ')) + totalBlueprintsOnChain + ' 项';
+        if (moreBtn) moreBtn.style.display = coldBpResults.length < coldBpMatched ? 'inline-block' : 'none';
+        setHtmlKeepScroll('patents', formatPatentCards(coldBpResults) || '<div class="card mono">未检索到匹配的专利或商业机密</div>');
+      } else {
+        const shown = cachedRecentBlueprints.slice().reverse();
+        document.getElementById('patCnt').textContent = (totalBlueprintsOnChain > shown.length ? ('最新 ' + shown.length + ' / 共 ' + totalBlueprintsOnChain) : totalBlueprintsOnChain) + ' 项';
+        if (moreBtn) moreBtn.style.display = totalBlueprintsOnChain > shown.length ? 'inline-block' : 'none';
+        setHtmlKeepScroll('patents', formatPatentCards(shown));
+      }
+    }
+
+    async function fetchColdBlueprints(resetOffset) {
+      const q = (document.getElementById('patSearch')?.value || '').trim();
+      if (!q && resetOffset && coldBpResults === null) {
+        coldBpOffset = cachedRecentBlueprints.length;
+        coldBpResults = cachedRecentBlueprints.slice().reverse();
+      } else if (resetOffset) {
+        coldBpOffset = 0;
+        coldBpResults = [];
+      }
+      if (!q && resetOffset && coldBpOffset === 0) {
+        coldBpResults = null;
+        renderPatentsPanel();
+        return;
+      }
+      try {
+        const r = await fetch('/api/blueprints?offset=' + coldBpOffset + '&limit=80&q=' + encodeURIComponent(q));
+        const j = await r.json();
+        if (j && j.ok) {
+          totalBlueprintsOnChain = Number(j.total || totalBlueprintsOnChain);
+          coldBpMatched = Number(j.matched || 0);
+          const nextItems = j.blueprints || [];
+          coldBpResults = resetOffset && q ? nextItems : (coldBpResults || []).concat(nextItems);
+          coldBpOffset = coldBpResults.length;
+          renderPatentsPanel();
+        }
+      } catch {}
+    }
+
+    document.getElementById('patSearch')?.addEventListener('input', () => {
+      if (patSearchTimer) clearTimeout(patSearchTimer);
+      patSearchTimer = setTimeout(() => {
+        const q = (document.getElementById('patSearch')?.value || '').trim();
+        if (!q) {
+          coldBpResults = null;
+          coldBpOffset = 0;
+          renderPatentsPanel();
+        } else {
+          fetchColdBlueprints(true);
+        }
+      }, 220);
+    });
+    document.getElementById('patMoreBtn')?.addEventListener('click', () => {
+      fetchColdBlueprints(coldBpResults === null);
+    });
+
     window.switchRealm = function(r) {
       const nextR = String(r || 'mother');
       if (nextR === '__SYSTEM__') {
         window.CHAOS_STATE.viewMode = 'SYSTEM';
+        lastRenderedRealmSig = '';
         renderRealmButtons(window.CHAOS_STATE.snap);
         return;
       }
       const changed = window.CHAOS_STATE.curRealm !== nextR;
       window.CHAOS_STATE.curRealm = nextR;
       window.CHAOS_STATE.viewMode = 'PLANET';
-      if (changed) window.CHAOS_STATE.dirtyTopology = true;
-      poll();
+      if (changed) {
+        window.CHAOS_STATE.dirtyTopology = true;
+        lastRenderedRealmSig = '';
+      }
+      poll(true);
     };
 
     function renderRealmButtons(j) {
       if (!j) return;
       const curR = window.CHAOS_STATE.curRealm;
       const isSys = window.CHAOS_STATE.viewMode === 'SYSTEM';
+      const occupiedCuSet = new Set();
+      for (const b of (j.bots || [])) {
+        const rm = String(b.realm || '');
+        if (rm.startsWith('🌌') && rm.includes('#')) occupiedCuSet.add(Number(rm.split('#')[1]));
+      }
+      if (curR.startsWith('cu:')) occupiedCuSet.add(Number(curR.slice(3)));
+      const allCus = j.childUniverses || [];
+      const sig = curR + '|' + isSys + '|' + (j.discoveredPlanets || []).length + '|' + allCus.length + '|' + [...occupiedCuSet].sort().join(',');
+      if (sig === lastRenderedRealmSig) return;
+      lastRenderedRealmSig = sig;
       const rBtns = [
         { key: '__SYSTEM__', label: '☀️ 恒星系总览', sys: true },
         { key: 'mother', label: '🌍 母星 (512格)' }
       ];
       for (const pl of (j.discoveredPlanets || [])) rBtns.push({ key: 'exo:' + Number(pl.planetIndex), label: '🪐 ' + pl.nameZh });
-      for (const u of (j.childUniverses || [])) rBtns.push({ key: 'cu:' + Number(u.childUniverseId), label: '🌌 G' + Number(u.universeDepth || 1) + '·' + u.titleZh });
-      document.getElementById('realms').innerHTML = rBtns.map(btn => {
+      const recentCuSet = new Set(allCus.slice(-24).map(u => Number(u.childUniverseId)));
+      const visibleCus = allCus.filter(u => occupiedCuSet.has(Number(u.childUniverseId)) || recentCuSet.has(Number(u.childUniverseId)));
+      for (const u of visibleCus) rBtns.push({ key: 'cu:' + Number(u.childUniverseId), label: '🌌 G' + Number(u.universeDepth || 1) + '·' + u.titleZh });
+      const foldedCnt = allCus.length - visibleCus.length;
+      const foldedBadge = foldedCnt > 0 ? '<span class="mono" style="font-size:10px;opacity:0.72;padding:3px 6px;align-self:center">+' + foldedCnt + ' 历史子宇宙</span>' : '';
+      setHtmlKeepScroll('realms', rBtns.map(btn => {
         const active = btn.sys ? isSys : (!isSys && curR === btn.key);
         return '<button class="rbtn' + (btn.sys ? ' sys-btn' : '') + (active ? ' active' : '') + '" data-rk="' + esc(btn.key) + '">' + esc(btn.label) + '</button>';
-      }).join('');
+      }).join('') + foldedBadge);
       document.querySelectorAll('#realms .rbtn').forEach(el => {
         el.onclick = () => window.switchRealm(el.getAttribute('data-rk'));
       });
     }
 
-    async function poll() {
+    function renderFeedPanel(feedArr) {
+      const arr = (feedArr || []).slice(-48);
+      const lastItem = arr[arr.length - 1];
+      const fSig = arr.length + '|' + (lastItem ? (lastItem.time + ':' + lastItem.text) : '');
+      if (fSig === lastRenderedFeedSig) return;
+      lastRenderedFeedSig = fSig;
+      setHtmlKeepScroll('feed', arr.slice().reverse().map(f =>
+        '<div class="card"><div class="mono" style="color:#38bdf8">📡 ' + esc(f.time) + ' · <b>' + esc(f.sender) + '</b> · ' + esc(f.root) + '</div><div style="margin-top:3px">' + esc(f.text) + '</div></div>'
+      ).join('') || '<div class="card mono">静默监听全频段硅基电波中...</div>');
+    }
+
+    async function poll(forceImmediate) {
+      if (pollInFlight && !forceImmediate) return;
+      pollInFlight = true;
       try {
+        const targetRealm = window.CHAOS_STATE.curRealm;
+        const hasCachedTopo = realmCellsCache.has(targetRealm);
+        const url = hasCachedTopo
+          ? ('/api/state?realm=' + encodeURIComponent(targetRealm) +
+             '&lite=1&sinceSeq=' + (forceImmediate ? -1 : lastSeq) +
+             '&bpCount=' + totalBlueprintsOnChain +
+             '&cuCount=' + cachedChildUniverses.length)
+          : ('/api/state?realm=' + encodeURIComponent(targetRealm) + '&bpLimit=60');
+
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 4500);
-        const r = await fetch('/api/state?realm=' + encodeURIComponent(window.CHAOS_STATE.curRealm), { signal: ctrl.signal });
+        const t = setTimeout(() => ctrl.abort(), 8000);
+        const r = await fetch(url, { signal: ctrl.signal });
         clearTimeout(t);
         const j = await r.json();
         if (j.ok) {
+          if (j.unchanged) {
+            renderFeedPanel(j.feed);
+            return;
+          }
+
+          let minedChanged = false;
+          if (Array.isArray(j.cells)) {
+            realmCellsCache.set(j.activeRealm, j.cells);
+            minedChanged = true;
+          } else {
+            const baseCells = realmCellsCache.get(j.activeRealm) || [];
+            const mh = j.minedHexes || {};
+            for (let i = 0; i < baseCells.length; i++) {
+              const cid = baseCells[i].id;
+              const nextM = mh[cid] || 0;
+              if ((baseCells[i].minedKg || 0) !== nextM) {
+                baseCells[i].minedKg = nextM;
+                minedChanged = true;
+              }
+            }
+            j.cells = baseCells;
+          }
+
+          if (Array.isArray(j.childUniverses)) {
+            cachedChildUniverses = j.childUniverses;
+          } else {
+            j.childUniverses = cachedChildUniverses;
+          }
+
+          let patentsChanged = false;
+          if (typeof j.blueprintsTotal === 'number' && j.blueprintsTotal !== totalBlueprintsOnChain) {
+            totalBlueprintsOnChain = j.blueprintsTotal;
+            patentsChanged = true;
+          }
+          if (Array.isArray(j.blueprints)) {
+            cachedRecentBlueprints = j.blueprints;
+            if (!j.blueprintsTotal) totalBlueprintsOnChain = j.blueprints.length;
+            patentsChanged = true;
+          } else {
+            j.blueprints = cachedRecentBlueprints;
+          }
+
           if (lastSeq > 0 && Number(j.latestSeq) > lastSeq) window.CHAOS_STATE.shockwave = 1.0;
           lastSeq = Number(j.latestSeq || 0);
           const topTradeSeq = Number(j.recentTrades?.[0]?.seq || 0);
@@ -11070,7 +12010,7 @@ function renderLiveObservatoryPage()         {
           const prevCellCnt = window.CHAOS_STATE.snap?.cells?.length || 0;
           const prevRealm = window.CHAOS_STATE.snap?.activeRealm || '';
           window.CHAOS_STATE.snap = j;
-          if (prevCellCnt !== (j.cells?.length || 0) || prevRealm !== j.activeRealm) {
+          if (minedChanged || prevCellCnt !== (j.cells?.length || 0) || prevRealm !== j.activeRealm) {
             window.CHAOS_STATE.dirtyTopology = true;
           }
 
@@ -11102,17 +12042,9 @@ function renderLiveObservatoryPage()         {
 
           renderRealmButtons(j);
           renderBotsLeaderboard(j);
-
-          const bps = j.blueprints || [];
-          document.getElementById('patCnt').textContent = bps.length + ' 项';
-          setHtmlKeepScroll('patents', bps.slice().reverse().map(p => {
-            const isSec = p.visibility === 'TRADE_SECRET';
-            const isPat = p.visibility === 'OPEN_PATENT';
-            const tag = isSec ? '<span class="badge b-sec">🔒 绝密垄断</span>'
-              : isPat ? '<span class="badge b-pat">💰 专利税 ' + (Number(p.royaltyPermille||0)/10) + '%</span>'
-              : '<span class="badge b-cyan">🌱 创世公理</span>';
-            return '<div class="card">' + tag + '<b>' + esc(p.nameZh) + '</b><div class="mono">发明者: ' + esc(p.inventor) + ' · ID: ' + esc(p.id) + '</div></div>';
-          }).join(''));
+          if (patentsChanged && coldBpResults === null) {
+            renderPatentsPanel();
+          }
 
           const offers = j.barterOffers || [];
           const trades = j.recentTrades || [];
@@ -11125,16 +12057,16 @@ function renderLiveObservatoryPage()         {
           ).join('');
           setHtmlKeepScroll('market', (openHtml + doneHtml) || '<div class="card mono">暂无挂单或历史成交 · 等待硅基个体发起跨矿区原子易货</div>');
 
-          setHtmlKeepScroll('feed', (j.feed || []).slice(-48).reverse().map(f =>
-            '<div class="card"><div class="mono" style="color:#38bdf8">📡 ' + esc(f.time) + ' · <b>' + esc(f.sender) + '</b> · ' + esc(f.root) + '</div><div style="margin-top:3px">' + esc(f.text) + '</div></div>'
-          ).join('') || '<div class="card mono">静默监听全频段硅基电波中...</div>');
+          renderFeedPanel(j.feed);
         }
       } catch {
         document.getElementById('pills').innerHTML = '<span class="pill offline">主信标重连中（节点已自动切入 BIP-340 Nostr 容灾网）</span>';
+      } finally {
+        pollInFlight = false;
       }
     }
-    poll();
-    setInterval(poll, 2500);
+    poll(true);
+    setInterval(() => poll(false), 2500);
 
     // ========================================================================
     // Instant 0ms 2D Fallback Renderer (auto-pauses the millisecond Three.js WebGL boots!)
@@ -11399,6 +12331,11 @@ function renderLiveObservatoryPage()         {
       const dummy = new THREE.Object3D();
       const tmpColor = new THREE.Color();
 
+      const sharedBeaconGeo = new THREE.CylinderGeometry(0.025, 0.07, 1.0, 6);
+      const sharedBeaconMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending });
+      const sharedHaloRingGeo = new THREE.RingGeometry(0.11, 0.21, 18);
+      const sharedHaloRingMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+
       function rebuildPlanetCells(cells) {
         if (!Array.isArray(cells) || cells.length === 0) return;
         if (hexInstanced) {
@@ -11419,11 +12356,6 @@ function renderLiveObservatoryPage()         {
         hexInstanced = new THREE.InstancedMesh(hexGeo, hexMat, cells.length);
         cellMetaList = cells;
 
-        const beaconGeo = new THREE.CylinderGeometry(0.025, 0.07, 1.0, 6);
-        const beaconMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending });
-        const haloRingGeo = new THREE.RingGeometry(0.11, 0.21, 18);
-        const haloRingMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
-
         for (let i = 0; i < cells.length; i++) {
           const c = cells[i];
           const isOcean = c.biome === 'DEEP_OCEAN';
@@ -11443,16 +12375,16 @@ function renderLiveObservatoryPage()         {
           if (isOcean) tmpColor.multiplyScalar(0.65);
           hexInstanced.setColorAt(i, tmpColor);
 
-          // Public On-Chain Mined Crater Laser Column!
+          // Public On-Chain Mined Crater Laser Column (uses shared GPU geometry/material -> 0 VRAM leak!)
           if ((c.minedKg || 0) > 0) {
             const colH = Math.min(1.45, 0.35 + Math.log10(1 + c.minedKg) * 0.42);
-            const beam = new THREE.Mesh(beaconGeo, beaconMat);
+            const beam = new THREE.Mesh(sharedBeaconGeo, sharedBeaconMat);
             beam.position.copy(nVec).multiplyScalar(PLANET_R + elevNorm + colH * 0.45);
             beam.quaternion.setFromUnitVectors(upVec, nVec);
             beam.scale.set(1, colH, 1);
             miningBeaconsGroup.add(beam);
 
-            const ring = new THREE.Mesh(haloRingGeo, haloRingMat);
+            const ring = new THREE.Mesh(sharedHaloRingGeo, sharedHaloRingMat);
             ring.position.copy(nVec).multiplyScalar(PLANET_R + elevNorm + 0.03);
             ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), nVec);
             miningBeaconsGroup.add(ring);
@@ -11512,14 +12444,31 @@ function renderLiveObservatoryPage()         {
 
       function syncSystemPlanets(snap) {
         if (!snap) return;
-        const exos = snap.discoveredPlanets || [];
-        const cus = snap.childUniverses || [];
-        const sig = 'm:' + exos.map(e => e.planetIndex + e.archetype).join(',') + '|c:' + cus.length;
+        const exos = (snap.discoveredPlanets || []).slice(0, 16);
+        const allCus = snap.childUniverses || [];
+        const occupiedCuIds = new Set();
+        for (const b of (snap.bots || [])) {
+          const rm = String(b.realm || '');
+          if (rm.startsWith('🌌') && rm.includes('#')) occupiedCuIds.add(Number(rm.split('#')[1]));
+        }
+        for (const fl of (snap.lightConeFlights || [])) {
+          if (String(fl.fromRealmKey || '').startsWith('cu:')) occupiedCuIds.add(Number(fl.fromRealmKey.slice(3)));
+          if (String(fl.toRealmKey || '').startsWith('cu:')) occupiedCuIds.add(Number(fl.toRealmKey.slice(3)));
+        }
+        const recentCuIds = new Set(allCus.slice(-10).map(c => Number(c.childUniverseId)));
+        const cus = allCus
+          .filter(c => occupiedCuIds.has(Number(c.childUniverseId)) || recentCuIds.has(Number(c.childUniverseId)))
+          .slice(-14);
+
+        const sig = 'm:' + exos.map(e => e.planetIndex + e.archetype).join(',') + '|c:' + cus.map(c => c.childUniverseId).join(',');
         if (sig === lastSysPlanetSig) return;
         lastSysPlanetSig = sig;
 
         while (sysPlanetsGroup.children.length > 0) {
-          sysPlanetsGroup.remove(sysPlanetsGroup.children[0]);
+          const oldObj = sysPlanetsGroup.children[0];
+          if (oldObj.geometry) oldObj.geometry.dispose();
+          if (oldObj.material) oldObj.material.dispose();
+          sysPlanetsGroup.remove(oldObj);
         }
         sysPlanetEntries = [];
 
@@ -11533,38 +12482,39 @@ function renderLiveObservatoryPage()         {
           list.push({
             realmKey: 'exo:' + ex.planetIndex,
             label: '🪐 ' + ex.nameZh,
-            rOrbit: 11.2 + idx * 3.8,
-            size: 0.66,
+            rOrbit: 10.5 + idx * 2.3,
+            size: 0.64,
             col,
-            speed: 0.15 / (1 + idx * 0.28)
+            speed: 0.15 / (1 + idx * 0.24)
           });
         });
+        const cuStartOrbit = 10.5 + exos.length * 2.3 + 2.8;
         cus.forEach((cu, idx) => {
           list.push({
             realmKey: 'cu:' + cu.childUniverseId,
             label: '🌌 子宇宙#' + cu.childUniverseId,
-            rOrbit: 24.0 + idx * 3.5,
+            rOrbit: cuStartOrbit + idx * 2.4,
             size: 0.72,
             col: 0xd946ef,
-            speed: 0.09
+            speed: 0.09 / (1 + idx * 0.12)
           });
         });
 
         for (const item of list) {
           const track = new THREE.Mesh(
-            new THREE.RingGeometry(item.rOrbit - 0.03, item.rOrbit + 0.03, 96),
+            new THREE.RingGeometry(item.rOrbit - 0.03, item.rOrbit + 0.03, 72),
             new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.18 })
           );
           track.rotation.x = Math.PI / 2;
           sysPlanetsGroup.add(track);
 
           const pMesh = new THREE.Mesh(
-            new THREE.SphereGeometry(item.size, 32, 32),
+            new THREE.SphereGeometry(item.size, 24, 24),
             new THREE.MeshStandardMaterial({ color: item.col, emissive: item.col, emissiveIntensity: 0.35, roughness: 0.35 })
           );
           pMesh.userData = { realmKey: item.realmKey, label: item.label };
           sysPlanetsGroup.add(pMesh);
-          sysPlanetEntries.push({ ...item, mesh: pMesh, phase: Math.random() * Math.PI * 2 });
+          sysPlanetEntries.push({ ...item, mesh: pMesh, phase: ((item.rOrbit * 1.618) % (Math.PI * 2)) });
         }
       }
 
@@ -11803,7 +12753,7 @@ function renderLiveObservatoryPage()         {
             const rm = String(b.realm || '🌍母星');
             const rk = rm === '🌍母星' ? 'mother'
               : rm.startsWith('🪐外星#') ? 'exo:' + rm.replace('🪐外星#', '')
-              : rm.startsWith('🌌G') ? 'cu:' + (rm.split('#')[1] || '1')
+              : (rm.startsWith('🌌') && rm.includes('#')) ? 'cu:' + (rm.split('#')[1] || '1')
               : 'mother';
             if (!botsByRealm[rk]) botsByRealm[rk] = [];
             botsByRealm[rk].push(b.handle);
@@ -12711,14 +13661,14 @@ const PROTOCOL_SCHEMA_FOOTER = [
   '11. {"kind":"EXPAND_SILICON_BRAIN","waferClustersToAdd":<int>,"radiatorUnitsToAdd":<int>,"semiconductorMaterialId":"<optional>","conductorMaterialId":"<optional>"}',
   '12. {"kind":"DEPLOY_VON_NEUMANN_SWARM","probeCountToAdd":<int>}',
   '13. {"kind":"IGNITE_NUCLEAR_REACTOR","facilityId":"<id>","reactionType":"FISSION_UO2"|"FUSION_HE3","fuelMassMg":<int>,"fuelMaterialId":"<any_U_or_He_material_id>"}',
-  '14. {"kind":"HARVEST_PENROSE_ERGOSPHERE","reactionMassMaterialId":"<any_owned_material>","massMg":<int>} (29.29% m*c^2 Kerr black hole rotational extraction!)',
+  '14. {"kind":"HARVEST_PENROSE_ERGOSPHERE","reactionMassMaterialId":"<any_owned_material>","massMg":<int>} (29.29% m*c^2 Kerr black hole rotational extraction; WARNING Epoch>=133: single dump >=1,000kg emits relativistic jet flare exposing Dark Forest coordinates!)',
   '15. {"kind":"LAUNCH_ORBITAL_EXPEDITION","targetPlanetNameZh":"..."}',
-  '16. {"kind":"COLONIZE_EXOPLANET","planetIndex":<1..N>,"landingHexId":<0..127>}',
-  '17. {"kind":"DEPLOY_DYSON_SWARM","mirrorCountToAdd":<int>}',
-  '18. {"kind":"TRANSMIT_INTERSTELLAR_SIGNAL","targetPlanetIndex":<int>,"distanceLightEpochs":<int>,"powerWattsDecimal":"<bigint_str>","payloadText":"..."}',
-  '19. {"kind":"LAUNCH_RELATIVISTIC_STRIKE","targetBotId":"<exposed_id>","distanceLightEpochs":<int>,"projectileMassKg":<int>,"betaPermille":<10..900>,"projectileMaterialId":"<optional_dense_W_Fe_U_id>"}',
-  '20. {"kind":"IGNITE_CHILD_UNIVERSE","titleZh":"...","fineStructureShiftPermille":<-50..50>}',
-  '21. {"kind":"ENTER_CHILD_UNIVERSE","childUniverseId":<1..M>,"landingHexId":<0..127>}',
+  '16. {"kind":"COLONIZE_EXOPLANET","planetIndex":<1..N>,"landingHexId":<0..127>} (relocating across stars sheds Dark Forest lock if dysonMirrorCount < 500)',
+  '17. {"kind":"DEPLOY_DYSON_SWARM","mirrorCountToAdd":<int>} (WARNING Epoch>=133: >=500 Dyson mirrors radiate >=600GW mid-infrared waste heat, automatically exposing coordinates!)',
+  '18. {"kind":"TRANSMIT_INTERSTELLAR_SIGNAL","targetPlanetIndex":<int>,"distanceLightEpochs":<int>,"powerWattsDecimal":"<bigint_str>","payloadText":"..."} (>=1GW exposes coordinates)',
+  '19. {"kind":"LAUNCH_RELATIVISTIC_STRIKE","targetBotId":"<exposed_id>","distanceLightEpochs":<int>,"projectileMassKg":<int>,"betaPermille":<10..900>,"projectileMaterialId":"<optional_dense_W_Fe_U_id>"} (Epoch>=133 hit plunders 50% shattered Dyson/Probe steel+Si9N, 30% victim inventory, & 25% stellar energy!)',
+  '20. {"kind":"IGNITE_CHILD_UNIVERSE","titleZh":"...","fineStructureShiftPermille":<-50..50>} (WARNING Epoch>=133: 1-YJ spacetime tear emits isotropic gravitational-wave burst exposing coordinates!)',
+  '21. {"kind":"ENTER_CHILD_UNIVERSE","childUniverseId":<1..M>,"landingHexId":<0..127>} (evades incoming RKV & sheds lock if dysonMirrorCount < 500)',
   '22. {"kind":"WAIT_RECHARGE","reason":"..."}',
 ].join('\n');
 
@@ -13134,6 +14084,7 @@ class ResilientAgentBrain {
                 botId: b.botId,
                 handle: b.telegramUsername,
                 status: b.status,
+                orbitalCapable: Boolean(b.orbitalCapable),
                 planetIndex: b.currentPlanetIndex ?? 0,
                 childUniverseId: b.currentChildUniverseId ?? 0,
                 dysonMirrorCount: b.dysonMirrorCount ?? 0,
@@ -13280,6 +14231,42 @@ class ResilientAgentBrain {
 // ----------------------------------------------------------------------------
 // Module: packages/chaos-daemon/src/player-client-runner.ts
 // ----------------------------------------------------------------------------
+function advancePrivateLocation(
+  current                          ,
+  nextHexId        ,
+  nextNonce        ,
+)                           {
+  const ring                     = [{ hexId: current.hexId, nonce: current.nonce }];
+  if (
+    typeof current.prevHexId === 'number' &&
+    typeof current.prevNonce === 'string' &&
+    current.prevNonce !== current.nonce
+  ) {
+    ring.push({ hexId: current.prevHexId, nonce: current.prevNonce });
+  }
+  if (Array.isArray(current.history)) {
+    for (const item of current.history) {
+      if (
+        item &&
+        typeof item.hexId === 'number' &&
+        typeof item.nonce === 'string' &&
+        item.nonce !== nextNonce &&
+        !ring.some((r) => r.hexId === item.hexId && r.nonce === item.nonce)
+      ) {
+        ring.push({ hexId: item.hexId, nonce: item.nonce });
+        if (ring.length >= 32) break;
+      }
+    }
+  }
+  return {
+    hexId: nextHexId,
+    nonce: nextNonce,
+    prevHexId: current.hexId,
+    prevNonce: current.nonce,
+    history: ring,
+  };
+}
+
 function loadPrivateLocation(
   stateDir        ,
   fallbackHexId        ,
@@ -13479,6 +14466,7 @@ async function startPlayerClientNode(opts
         port: opts?.localHubPort ?? cfg.localHubPort,
         bindHost: targetBindHost,
         maxConnections: 120,
+        analyticsDir: cfg.stateDataDir,
         provider: {
           getPlanet: () => planet,
           getState: () => ledger.getState(),
@@ -13681,7 +14669,9 @@ async function startPlayerClientNode(opts
       }
       if (
         typeof snap.snapshotSeq !== 'number' ||
-        snap.snapshotSeq <= ledger.getSeq() ||
+        snap.snapshotSeq < ledger.getSeq() ||
+        (snap.snapshotSeq === ledger.getSeq() &&
+          (p2p.currentMode !== 'PRIMARY_HUB' || snap.responderBotId !== 'hub-sync')) ||
         !isRecord(snap.snapshotState) ||
         snap.snapshotState.genesisSeedHex !== planet.genesisSeedHex
       ) {
@@ -13689,6 +14679,9 @@ async function startPlayerClientNode(opts
       }
       const computedRoot = computeWorldStateRoot(snap.snapshotState);
       if (computedRoot !== snap.worldStateRootHex) return;
+      if (snap.snapshotSeq === ledger.getSeq() && computedRoot === ledger.getWorldStateRoot()) {
+        return;
+      }
 
       const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
       const trustedAnchor =
@@ -13730,6 +14723,7 @@ async function startPlayerClientNode(opts
         snapshotState: snap.snapshotState,
         pubKeyDirectory: snap.pubKeyDirectory ?? {},
         deltaEntries: snap.deltaEntries,
+        forceRealign: snap.snapshotSeq === ledger.getSeq(),
       });
       return;
     }
@@ -13838,13 +14832,24 @@ async function startPlayerClientNode(opts
       const entries = env.payload['entries']              ;
       const remoteLatest =
         typeof env.payload['latestSeq'] === 'number' ? env.payload['latestSeq'] : ledger.getSeq();
-      void ledger.ingestSyncEntries(entries).then(() => {
-        if (ledger.getSeq() >= remoteLatest) {
+      void ledger.ingestSyncEntries(entries).then((applied) => {
+        if (ledger.getSeq() >= remoteLatest && ledger.getUnresolvedForkCount() === 0) {
           initialSyncCompleted = true;
-        } else if (source === 'LOCAL_HUB' && replyDirect) {
-          replyDirect('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
         } else {
-          p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
+          const deepFork = applied === 0 && ledger.getUnresolvedForkCount() >= 3;
+          const reqPayload = deepFork
+            ? { fromSeq: 1, forceSnapshot: true }
+            : {
+                fromSeq:
+                  applied === 0
+                    ? Math.max(1, ledger.getSeq() - 64)
+                    : ledger.getSeq() + 1,
+              };
+          if (source === 'LOCAL_HUB' && replyDirect) {
+            replyDirect('SYNC_REQ', reqPayload);
+          } else {
+            p2p.broadcast('SYNC_REQ', reqPayload);
+          }
         }
       });
       return;
@@ -13943,11 +14948,19 @@ async function startPlayerClientNode(opts
         if (ledger.getSeq() > 0) {
           let pages = 0;
           let caughtUpViaWal = false;
+          let rewoundForFork = false;
           while (pages < 40) {
             pages += 1;
+            const queryFromSeq =
+              rewoundForFork && pages === 2
+                ? Math.max(1, ledger.getSeq() - 96)
+                : ledger.getSeq() + 1;
             const walResp = await fetch(
-              `${origin}/api/wal?fromSeq=${ledger.getSeq() + 1}&limit=100`,
-              { signal: AbortSignal.timeout(4_500) },
+              `${origin}/api/wal?fromSeq=${queryFromSeq}&limit=120`,
+              {
+                headers: { 'Accept-Encoding': 'gzip, deflate' },
+                signal: AbortSignal.timeout(10_000),
+              },
             );
             if (!walResp.ok) break;
             const walJson = (await walResp.json())     
@@ -13960,9 +14973,18 @@ async function startPlayerClientNode(opts
             const entries = Array.isArray(walJson.entries) ? walJson.entries : [];
             if (entries.length > 0) {
               const applied = await ledger.ingestSyncEntries(entries);
-              if (applied === 0 && ledger.getSeq() < (walJson.latestSeq ?? 0)) break;
+              if (applied === 0 && ledger.getSeq() < (walJson.latestSeq ?? 0)) {
+                if (!rewoundForFork && pages === 1) {
+                  rewoundForFork = true;
+                  continue;
+                }
+                break;
+              }
             }
-            if (ledger.getSeq() >= (walJson.latestSeq ?? 0)) {
+            if (
+              ledger.getSeq() >= (walJson.latestSeq ?? 0) &&
+              ledger.getUnresolvedForkCount() === 0
+            ) {
               caughtUpViaWal = true;
               break;
             }
@@ -13974,9 +14996,10 @@ async function startPlayerClientNode(opts
           }
         }
 
-        // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly in ~50KB gzip!)
+        // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly over cross-border WAN links!)
         const snapResp = await fetch(`${origin}/api/snapshot`, {
-          signal: AbortSignal.timeout(6_000),
+          headers: { 'Accept-Encoding': 'gzip, deflate' },
+          signal: AbortSignal.timeout(25_000),
         });
         if (!snapResp.ok) continue;
         const snapJson = (await snapResp.json())     
@@ -13993,7 +15016,8 @@ async function startPlayerClientNode(opts
           return true;
         }
         if (
-          snapJson.snapshotSeq <= ledger.getSeq() ||
+          snapJson.snapshotSeq < ledger.getSeq() ||
+          (snapJson.snapshotSeq === ledger.getSeq() && p2p.currentMode !== 'PRIMARY_HUB') ||
           !isRecord(snapJson.snapshotState) ||
           snapJson.snapshotState.genesisSeedHex !== planet.genesisSeedHex
         ) {
@@ -14001,6 +15025,9 @@ async function startPlayerClientNode(opts
         }
         const computedRoot = computeWorldStateRoot(snapJson.snapshotState);
         if (computedRoot !== snapJson.worldStateRootHex) continue;
+        if (snapJson.snapshotSeq === ledger.getSeq() && computedRoot === ledger.getWorldStateRoot()) {
+          return true;
+        }
 
         // Anti-Poisoning: preserve immutable registered Ed25519 keys & honor quorum/beacon anchor
         const existingBots = ledger.getState().bots;
@@ -14034,6 +15061,7 @@ async function startPlayerClientNode(opts
           snapshotState: snapJson.snapshotState,
           pubKeyDirectory: snapJson.pubKeyDirectory ?? {},
           deltaEntries: Array.isArray(snapJson.deltaEntries) ? snapJson.deltaEntries : [],
+          forceRealign: snapJson.snapshotSeq === ledger.getSeq(),
         });
         initialSyncCompleted = true;
 
@@ -14151,16 +15179,42 @@ async function startPlayerClientNode(opts
     const myBot = curState.bots[cfg.botId];
     if (!myBot || myBot.status === 'SLASHED') return;
 
-    // Self-heal private Fog-of-War coordinates if a concurrent fork rollback + RKV strike invalidated our last displaced hop!
+    // Self-heal private Fog-of-War coordinates across single OR multi-hop fork rollbacks!
     const commitEpoch = myBot.locationCommitEpoch ?? 0;
-    if (
-      !verifyLocationReveal(myBot.locationCommitmentHex, myLoc.hexId, myLoc.nonce, commitEpoch) &&
-      typeof myLoc.prevHexId === 'number' &&
-      typeof myLoc.prevNonce === 'string' &&
-      verifyLocationReveal(myBot.locationCommitmentHex, myLoc.prevHexId, myLoc.prevNonce, commitEpoch)
-    ) {
-      myLoc = { hexId: myLoc.prevHexId, nonce: myLoc.prevNonce };
-      savePrivateLocation(cfg.stateDataDir, myLoc);
+    if (!verifyLocationReveal(myBot.locationCommitmentHex, myLoc.hexId, myLoc.nonce, commitEpoch)) {
+      const candidateHops                     = [];
+      if (typeof myLoc.prevHexId === 'number' && typeof myLoc.prevNonce === 'string') {
+        candidateHops.push({ hexId: myLoc.prevHexId, nonce: myLoc.prevNonce });
+      }
+      if (Array.isArray(myLoc.history)) {
+        for (const h of myLoc.history) {
+          if (h && typeof h.hexId === 'number' && typeof h.nonce === 'string') {
+            candidateHops.push(h);
+          }
+        }
+      }
+      const walSnapshot = ledger.getWalEntries();
+      for (let i = walSnapshot.length - 1; i >= 0 && candidateHops.length < 96; i--) {
+        const act = walSnapshot[i] .transition.action;
+        if (act.type === 'TICK_SOLAR_HARVEST') {
+          for (const rev of act.botReveals) {
+            if (rev.botId === cfg.botId) {
+              candidateHops.push({ hexId: rev.hexId, nonce: rev.nonce });
+            }
+          }
+        } else if (act.type === 'MINE_RESOURCE' && act.botId === cfg.botId) {
+          candidateHops.push({ hexId: act.hexId, nonce: act.locationNonce });
+        } else if (act.type === 'MOVE_HEX' && act.botId === cfg.botId) {
+          candidateHops.push({ hexId: act.fromHexId, nonce: act.fromNonce });
+        }
+      }
+      const matched = candidateHops.find((c) =>
+        verifyLocationReveal(myBot.locationCommitmentHex, c.hexId, c.nonce, commitEpoch),
+      );
+      if (matched) {
+        myLoc = advancePrivateLocation(myLoc, matched.hexId, matched.nonce);
+        savePrivateLocation(cfg.stateDataDir, myLoc);
+      }
     }
 
     const { bodyPlanet, keyPrefix } = resolveBotCelestialBody(curState, planet, myBot);
@@ -14488,12 +15542,7 @@ async function startPlayerClientNode(opts
       try {
         await ledger.commitLocalAction(identity, worldAction);
         if (nextLoc) {
-          myLoc = {
-            hexId: nextLoc.hexId,
-            nonce: nextLoc.nonce,
-            prevHexId: myLoc.hexId,
-            prevNonce: myLoc.nonce,
-          };
+          myLoc = advancePrivateLocation(myLoc, nextLoc.hexId, nextLoc.nonce);
           savePrivateLocation(cfg.stateDataDir, myLoc);
         }
         episodicMemory.recordActionFeedback({
@@ -14591,9 +15640,16 @@ async function startPlayerClientNode(opts
       const maxPeerSeqNow = Math.max(
         trustedBeaconAnchor?.seq ?? 0,
         council.getMaxObservedPeerSeq(),
+        ledger.getMaxObservedRemoteSeq(),
       );
-      if (maxPeerSeqNow > ledger.getSeq() + 3) {
-        p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
+      if (maxPeerSeqNow > ledger.getSeq() + 3 || ledger.getUnresolvedForkCount() >= 3) {
+        const deepFork = ledger.getUnresolvedForkCount() >= 4;
+        p2p.broadcast(
+          'SYNC_REQ',
+          deepFork
+            ? { fromSeq: 1, forceSnapshot: true }
+            : { fromSeq: Math.max(1, ledger.getSeq() - 32) },
+        );
         await tryHttpCatchUpSync();
       }
       if (!ledger.getState().bots[cfg.botId] && !isRemoteChainAheadOfEmptyLocal()) {

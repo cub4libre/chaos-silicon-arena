@@ -20,6 +20,7 @@ import {
   computeJuryVoteCommitHash,
   selectConflictFreeJury,
   signCanonicalPayload,
+  verifyCanonicalSignature,
   verifySingleStepFraudProof,
 } from '../../chaos-node/src/index.ts';
 import type {
@@ -86,6 +87,8 @@ export class DistributedLedgerCoordinator {
   private readonly minRemoteEpochIntervalMs: number;
   private readonly minLocalEpochProposeIntervalMs: number;
   private lastEpochAdvanceAtMs = 0;
+  private maxObservedRemoteSeq = 0;
+  private unresolvedForkDetections = 0;
   private readonly undoRing: UndoSlot[] = [];
   private mutationQueue: Promise<void> = Promise.resolve();
 
@@ -108,7 +111,7 @@ export class DistributedLedgerCoordinator {
     this.pubKeys = params.pubKeys;
     this.walStore = params.walStore;
     this.broadcastFn = params.broadcastFn;
-    this.maxUndoDepth = Math.max(8, params.maxUndoDepth ?? 24);
+    this.maxUndoDepth = Math.max(8, params.maxUndoDepth ?? 128);
     this.minRemoteEpochIntervalMs = Math.max(0, params.minRemoteEpochIntervalMs ?? 0);
     this.minLocalEpochProposeIntervalMs = Math.max(
       this.minRemoteEpochIntervalMs * 2,
@@ -118,6 +121,14 @@ export class DistributedLedgerCoordinator {
 
   getLastEpochAdvanceAtMs(): number {
     return this.lastEpochAdvanceAtMs;
+  }
+
+  getMaxObservedRemoteSeq(): number {
+    return this.maxObservedRemoteSeq;
+  }
+
+  getUnresolvedForkCount(): number {
+    return this.unresolvedForkDetections;
   }
 
   getState(): WorldState {
@@ -151,13 +162,22 @@ export class DistributedLedgerCoordinator {
     snapshotState: WorldState;
     pubKeyDirectory: Record<string, string>;
     deltaEntries?: WalEntry[];
+    forceRealign?: boolean;
   }): Promise<void> {
     let outcomeError: unknown = null;
     this.mutationQueue = this.mutationQueue.then(async () => {
       try {
-        if (params.snapshotSeq <= this.seq) return;
+        if (
+          params.forceRealign
+            ? params.snapshotSeq < this.seq
+            : params.snapshotSeq <= this.seq
+        ) {
+          return;
+        }
         this.state = structuredClone(params.snapshotState);
         this.seq = params.snapshotSeq;
+        this.unresolvedForkDetections = 0;
+        this.maxObservedRemoteSeq = Math.max(this.maxObservedRemoteSeq, this.seq);
         this.undoRing.length = 0;
         this.walEntries = [];
         for (const [k, v] of Object.entries(params.pubKeyDirectory)) {
@@ -321,6 +341,24 @@ export class DistributedLedgerCoordinator {
           : this.seq + 1;
       const incomingChecksum = computeWalChecksum(incomingSeq, tr, pubKey);
 
+      if (
+        registeredBotPub &&
+        incomingSeq > this.maxObservedRemoteSeq &&
+        typeof tr.signatureHex === 'string' &&
+        verifyCanonicalSignature(
+          {
+            actorBotId: tr.actorBotId,
+            preStateRootHex: tr.preStateRootHex,
+            action: tr.action,
+            claimedPostStateRootHex: tr.claimedPostStateRootHex,
+          },
+          tr.signatureHex,
+          registeredBotPub,
+        )
+      ) {
+        this.maxObservedRemoteSeq = incomingSeq;
+      }
+
       // Case 1: Exact next sequential transition (Fast Path)
       if (incomingSeq === this.seq + 1) {
         const check = verifySingleStepFraudProof({
@@ -336,6 +374,8 @@ export class DistributedLedgerCoordinator {
             this.lastEpochAdvanceAtMs = Date.now();
           }
           this.seq = incomingSeq;
+          this.unresolvedForkDetections = 0;
+          this.maxObservedRemoteSeq = Math.max(this.maxObservedRemoteSeq, this.seq);
           this.pubKeys.set(tr.actorBotId, pubKey);
           const persisted = await this.walStore.appendVerifiedTransition(this.seq, tr, pubKey);
           this.walEntries.push(persisted);
@@ -344,10 +384,11 @@ export class DistributedLedgerCoordinator {
           return;
         }
         // preStateRootHex mismatch at seq + 1 means an earlier fork occurred -> request delta catch-up!
+        this.unresolvedForkDetections += 1;
         result = {
           applied: false,
           rolledBackAndReordered: false,
-          requestCatchUpFromSeq: Math.max(1, this.seq - 8),
+          requestCatchUpFromSeq: Math.max(1, this.seq - 32),
         };
         return;
       }
@@ -357,7 +398,7 @@ export class DistributedLedgerCoordinator {
         result = {
           applied: false,
           rolledBackAndReordered: false,
-          requestCatchUpFromSeq: Math.max(1, this.seq - 8),
+          requestCatchUpFromSeq: Math.max(1, this.seq - 32),
         };
         return;
       }
@@ -682,6 +723,8 @@ export class DistributedLedgerCoordinator {
 
             this.state = workingState;
             this.seq = workingSeq;
+            this.unresolvedForkDetections = 0;
+            this.maxObservedRemoteSeq = Math.max(this.maxObservedRemoteSeq, this.seq);
             await this.walStore.replaceTailFromSeq(this.walEntries);
             for (const wire of reBroadcasts) {
               this.broadcastFn('SIGNED_TRANSITION', wire);
@@ -689,6 +732,9 @@ export class DistributedLedgerCoordinator {
             appliedCount = verifiedChain.length;
             return;
           }
+          this.unresolvedForkDetections += 1;
+        } else {
+          this.unresolvedForkDetections += 1;
         }
       }
 
@@ -706,13 +752,19 @@ export class DistributedLedgerCoordinator {
           signedTransition: cand.transition,
           actorPublicKeyDerHex: enforcedPub,
         });
-        if (fp.fraudProven || fp.expectedPostStateRootHex === undefined) break;
+        if (fp.fraudProven || fp.expectedPostStateRootHex === undefined) {
+          if (!fp.fraudProven) {
+            this.unresolvedForkDetections += 1;
+          }
+          break;
+        }
 
         const bef = structuredClone(this.state);
         this.state = applyWorldAction(this.state, this.planet, cand.transition.action);
         if (cand.transition.action.type === 'ADVANCE_EPOCH_CYCLE') {
           this.lastEpochAdvanceAtMs = Date.now();
         }
+        this.unresolvedForkDetections = 0;
         this.seq = cand.seq;
         this.pubKeys.set(cand.transition.actorBotId, cand.actorPublicKeyDerHex);
         const persisted = await this.walStore.appendVerifiedTransition(

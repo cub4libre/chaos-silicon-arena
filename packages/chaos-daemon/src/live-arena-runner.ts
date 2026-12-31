@@ -231,6 +231,7 @@ export async function runLiveSiliconArena(
   const publicHub = new UnifiedRelayAndObservatoryHub({
     port: cluster.publicHubPort,
     bindHost: '0.0.0.0',
+    analyticsDir: cluster.stateDataDir,
     provider: {
       getPlanet: () => sharedPlanet,
       getState: () => ledger.getState(),

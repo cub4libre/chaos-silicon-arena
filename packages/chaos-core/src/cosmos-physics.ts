@@ -21,8 +21,34 @@ export const CHILD_UNIVERSE_IGNITION_ENERGY_J = 1_000_000_000_000_000_000_000_00
 /** Isotropic broadcast threshold (1 Gigawatt = 10^9 W) piercing interstellar background noise -> exposes coordinates! */
 export const DARK_FOREST_EXPOSURE_THRESHOLD_WATTS = 1_000_000_000n;
 
+/**
+ * Hard-fork Epoch activation height for Thermodynamic Dark Forest Exposure & Orbital Debris Plunder.
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical Season-1 WAL blocks (Epoch < 133).
+ */
+export const DARK_FOREST_THERMODYNAMIC_FORK_EPOCH = 133;
+
+/**
+ * Freeman Dyson (1960) 10-micron Mid-Infrared Waste-Heat Excess Threshold:
+ * >= 500 orbital Dyson Swarm mirrors (>= 600 GW continuous stellar interception) emit an unmistakable
+ * isotropic infrared signature across the galaxy whenever the host star is luminous!
+ */
+export const DYSON_INFRARED_EXPOSURE_MIRRORS = 500;
+
+/**
+ * Super-Eddington Kerr Black-Hole Relativistic Jet Flare Threshold:
+ * Dumping >= 1,000 kg (1,000,000,000 mg) of reaction mass in a single Penrose Ergosphere pass
+ * triggers an isotropic X-ray/gamma accretion flare visible across the light-cone!
+ */
+export const PENROSE_QUASAR_JET_EXPOSURE_MG = 1_000_000_000;
+
 /** Max 42 decimal digits (~10^42 J > entire Milky Way supernova output) — blocks V8 BigInt heap allocation DoS bombs! */
-const MAX_STELLAR_ENERGY_DECIMAL_CHARS = 42;
+export const MAX_STELLAR_ENERGY_DECIMAL_CHARS = 42;
+const MAX_STELLAR_ENERGY_BIGINT_CAP = 10n ** 42n - 1n;
+
+export function clampStellarEnergyBigInt(val: bigint): bigint {
+  if (val <= 0n) return 0n;
+  return val > MAX_STELLAR_ENERGY_BIGINT_CAP ? MAX_STELLAR_ENERGY_BIGINT_CAP : val;
+}
 
 export function parseStellarEnergyBigInt(decimalStr?: string): bigint {
   if (!decimalStr) return 0n;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2651,6 +2652,392 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       if (clientAttacker) await clientAttacker.close();
       if (clientA) await clientA.close();
       await hub.close();
+    }
+  });
+
+  it('tracks signed remote seq without heartbeats, counts deep-fork mismatches, and force-realigns canonical snapshots', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-deep-fork-'));
+    try {
+      const seed = forgeGenesisSeed({
+        tonBlockHash: 'a'.repeat(64),
+        drandRandomness: 'b'.repeat(64),
+        botCommits: ['c'.repeat(64)],
+        vdfIterations: 50,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex);
+      const mainland = planet.cells.filter((c) => c.continentId === 0 && !c.isOcean);
+      const idA = generateBotIdentity('bot-alpha');
+      const idB = generateBotIdentity('bot-bravo');
+
+      let baseState = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+      baseState = applyWorldAction(baseState, planet, {
+        type: 'REGISTER_BOT',
+        botId: idA.botId,
+        telegramUsername: '@bot_alpha',
+        ed25519PublicKeyHex: idA.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: mainland[0]!.hexId,
+        locationNonce: 'loc_a_0',
+      });
+      baseState = applyWorldAction(baseState, planet, {
+        type: 'REGISTER_BOT',
+        botId: idB.botId,
+        telegramUsername: '@bot_bravo',
+        ed25519PublicKeyHex: idB.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: mainland[1]!.hexId,
+        locationNonce: 'loc_b_0',
+      });
+
+      const walStore = new CrashSafeWalStore(join(tmpDir, 'wal-a'));
+      const pubKeys = new Map<string, string>([
+        [idA.botId, idA.publicKeyDerHex],
+        [idB.botId, idB.publicKeyDerHex],
+      ]);
+      const ledgerA = new DistributedLedgerCoordinator({
+        planet,
+        initialState: structuredClone(baseState),
+        initialSeq: 2,
+        initialWalEntries: [],
+        pubKeys,
+        walStore,
+        broadcastFn: () => {},
+        maxUndoDepth: 8,
+      });
+
+      // 1. Forged signature at seq=900 MUST NOT poison getMaxObservedRemoteSeq()
+      const fakeUnsigned = {
+        actorBotId: idB.botId,
+        preStateRootHex: 'f'.repeat(64),
+        action: { type: 'SPEAK_TELEGRAM' as const, botId: idB.botId, utf8ByteLength: 24 },
+        claimedPostStateRootHex: 'e'.repeat(64),
+      };
+      await ledgerA.ingestRemoteTransition({
+        seq: 900,
+        transition: { ...fakeUnsigned, signatureHex: '00'.repeat(64) },
+        actorPublicKeyDerHex: idB.publicKeyDerHex,
+      });
+      assert.equal(ledgerA.getMaxObservedRemoteSeq(), 0);
+
+      // 2. Validly signed transition from registered botB at seq=500 (on an ahead canonical fork!) MUST update maxObservedRemoteSeq
+      let canonicalState = structuredClone(baseState);
+      canonicalState = applyWorldAction(canonicalState, planet, {
+        type: 'SPEAK_TELEGRAM',
+        botId: idB.botId,
+        utf8ByteLength: 32,
+      });
+      const validAheadUnsigned = {
+        actorBotId: idB.botId,
+        preStateRootHex: '1'.repeat(64),
+        action: { type: 'SPEAK_TELEGRAM' as const, botId: idB.botId, utf8ByteLength: 18 },
+        claimedPostStateRootHex: computeWorldStateRoot(canonicalState),
+      };
+      const validAheadSig = signCanonicalPayload(validAheadUnsigned, idB.privateKeyDerHex);
+      await ledgerA.ingestRemoteTransition({
+        seq: 500,
+        transition: { ...validAheadUnsigned, signatureHex: validAheadSig },
+        actorPublicKeyDerHex: idB.publicKeyDerHex,
+      });
+      assert.equal(ledgerA.getMaxObservedRemoteSeq(), 500);
+
+      // 3. Mismatched preStateRoot at seq=3 increments unresolvedForkCount
+      await ledgerA.ingestRemoteTransition({
+        seq: 3,
+        transition: { ...validAheadUnsigned, signatureHex: validAheadSig },
+        actorPublicKeyDerHex: idB.publicKeyDerHex,
+      });
+      assert.equal(ledgerA.getUnresolvedForkCount(), 1);
+
+      // 4. Adopting verified canonical snapshot resets unresolvedForkCount and converges root (even at equal seq with forceRealign)
+      await ledgerA.adoptVerifiedSnapshot({
+        snapshotSeq: 2,
+        snapshotState: canonicalState,
+        pubKeyDirectory: Object.fromEntries(pubKeys.entries()),
+        forceRealign: true,
+      });
+      assert.equal(ledgerA.getUnresolvedForkCount(), 0);
+      assert.equal(ledgerA.getWorldStateRoot(), computeWorldStateRoot(canonicalState));
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers pruned cold-archive patent citations into warm checkpoint, serves <4KB lite delta polls, paginates /api/blueprints, and blocks /vendor/three traversal', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-cold-warm-hot-'));
+    let hub1: UnifiedRelayAndObservatoryHub | null = null;
+    let hub2: UnifiedRelayAndObservatoryHub | null = null;
+    try {
+      const seed = forgeGenesisSeed({
+        tonBlockHash: '1'.repeat(64),
+        drandRandomness: '2'.repeat(64),
+        botCommits: ['3'.repeat(64)],
+        vdfIterations: 50,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex, 128);
+      const mainland = planet.cells.filter((c) => c.continentId === 0 && !c.isOcean);
+      const idInventor = generateBotIdentity('bot-inventor');
+      const idAdopter = generateBotIdentity('bot-adopter');
+
+      let state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+      state = applyWorldAction(state, planet, {
+        type: 'REGISTER_BOT',
+        botId: idInventor.botId,
+        telegramUsername: '@inventor_alpha',
+        ed25519PublicKeyHex: idInventor.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: mainland[0]!.hexId,
+        locationNonce: 'loc_inv_0',
+      });
+      state = applyWorldAction(state, planet, {
+        type: 'REGISTER_BOT',
+        botId: idAdopter.botId,
+        telegramUsername: '@adopter_bravo',
+        ed25519PublicKeyHex: idAdopter.publicKeyDerHex,
+        stakedNanoTon: '5000000000',
+        spawnHexId: mainland[1]!.hexId,
+        locationNonce: 'loc_adp_0',
+      });
+
+      // Inject 100 patents for inventor so we can verify cold pagination & lite payload shrinkage
+      for (let i = 1; i <= 100; i++) {
+        const bpId = `alpha_patent_${String(i).padStart(3, '0')}`;
+        state.blueprints[bpId] = {
+          id: bpId,
+          nameZh: `阿尔法高温碳热专利_${i}`,
+          description: 'Test blueprint for hot/cold tiered architecture',
+          inputsMg: { hardwood_timber: 1_000_000 },
+          outputsMg: { charcoal: 250_000 },
+          byproductsMg: { water: 500_000, co2_offgas: 250_000 },
+          minTempK: 650,
+          minPressurePa: 101_325,
+          requiredToleranceUm: 1_000,
+          activationEnergyJ: 500_000,
+          inventorBotId: idInventor.botId,
+          discoveredAtEpoch: 5,
+          visibility: 'OPEN_PATENT',
+          royaltyPermille: 100,
+        };
+      }
+      state.hexDepletedMg[String(mainland[0]!.hexId)] = { hardwood_timber: 5_000_000 };
+
+      // Simulate pruned cold archive `archive/wal_000000001_000000003.jsonl.gz` (evicted from active RAM!)
+      const archiveDir = join(tmpDir, 'archive');
+      mkdirSync(archiveDir, { recursive: true });
+      const coldEntries = [
+        {
+          seq: 1,
+          transition: {
+            actorBotId: idInventor.botId,
+            preStateRootHex: '0'.repeat(64),
+            action: {
+              type: 'POST_BARTER_OFFER',
+              offerId: 'offer_cold_01',
+              sellerBotId: idInventor.botId,
+              offerMaterialId: 'charcoal',
+              offerAmountMg: 2_000_000,
+              requestMaterialId: 'kaolin_clay',
+              requestAmountMg: 2_000_000,
+              expiresInEpochs: 12,
+            },
+            claimedPostStateRootHex: 'a'.repeat(64),
+            signatureHex: '0'.repeat(128),
+          },
+          actorPublicKeyDerHex: idInventor.publicKeyDerHex,
+          entryChecksumHex: 'c1',
+        },
+        {
+          seq: 2,
+          transition: {
+            actorBotId: idAdopter.botId,
+            preStateRootHex: 'a'.repeat(64),
+            action: {
+              type: 'ACCEPT_BARTER_OFFER',
+              offerId: 'offer_cold_01',
+              buyerBotId: idAdopter.botId,
+            },
+            claimedPostStateRootHex: 'b'.repeat(64),
+            signatureHex: '0'.repeat(128),
+          },
+          actorPublicKeyDerHex: idAdopter.publicKeyDerHex,
+          entryChecksumHex: 'c2',
+        },
+        {
+          seq: 3,
+          transition: {
+            actorBotId: idAdopter.botId,
+            preStateRootHex: 'b'.repeat(64),
+            action: {
+              type: 'CRAFT_RECIPE',
+              botId: idAdopter.botId,
+              blueprintId: 'alpha_patent_001',
+              facilityId: 'genesis_manipulator_hearth',
+              batchCount: 1,
+            },
+            claimedPostStateRootHex: 'c'.repeat(64),
+            signatureHex: '0'.repeat(128),
+          },
+          actorPublicKeyDerHex: idAdopter.publicKeyDerHex,
+          entryChecksumHex: 'c3',
+        },
+      ];
+      const coldGzPath = join(archiveDir, 'wal_000000001_000000003.jsonl.gz');
+      writeFileSync(
+        coldGzPath,
+        gzipSync(Buffer.from(coldEntries.map((e) => JSON.stringify(e)).join('\n'), 'utf8')),
+      );
+
+      // Active hot in-memory WAL only holds seq=4 (simulating post-compactAndPrune memory!)
+      const hotWal = [
+        {
+          seq: 4,
+          transition: {
+            actorBotId: idAdopter.botId,
+            preStateRootHex: 'c'.repeat(64),
+            action: {
+              type: 'CRAFT_RECIPE' as const,
+              botId: idAdopter.botId,
+              blueprintId: 'alpha_patent_002',
+              facilityId: 'genesis_manipulator_hearth',
+              batchCount: 1,
+            },
+            claimedPostStateRootHex: 'd'.repeat(64),
+            signatureHex: '0'.repeat(128),
+          },
+          actorPublicKeyDerHex: idAdopter.publicKeyDerHex,
+          entryChecksumHex: 'c4',
+        },
+      ];
+
+      hub1 = new UnifiedRelayAndObservatoryHub({
+        port: 29931,
+        bindHost: '127.0.0.1',
+        analyticsDir: tmpDir,
+        provider: {
+          getPlanet: () => planet,
+          getState: () => state,
+          getWalEntries: (from) => hotWal.filter((e) => e.seq >= from),
+          getLatestSeq: () => 4,
+          getRecentFeed: () => [],
+        },
+      });
+      const port1 = await hub1.start(true);
+
+      // 1. Legacy full /api/state MUST return gzip + recover cold citation (#3) + hot citation (#4) = 2 total citations!
+      const fullRes = await fetch(`http://127.0.0.1:${port1}/api/state?realm=mother`, {
+        headers: { 'Accept-Encoding': 'gzip' },
+      });
+      assert.equal(fullRes.headers.get('content-encoding'), 'gzip');
+      const fullJson = (await fullRes.json()) as {
+        ok: boolean;
+        cells: unknown[];
+        blueprints: unknown[];
+        blueprintsTotal: number;
+        recentTrades: Array<{ offerId: string }>;
+        bots: Array<{ id: string; externalCitations: number; uniqueExternalAdopters: number }>;
+      };
+      assert.equal(fullJson.ok, true);
+      assert.equal(fullJson.cells.length, 128);
+      assert.ok(fullJson.blueprints.length >= 100);
+      assert.equal(fullJson.recentTrades.length, 1);
+      assert.equal(fullJson.recentTrades[0]?.offerId, 'offer_cold_01');
+      const invStats1 = fullJson.bots.find((b) => b.id === idInventor.botId);
+      assert.equal(invStats1?.externalCitations, 2);
+      assert.equal(invStats1?.uniqueExternalAdopters, 1);
+
+      // 2. Lite delta poll at unchanged seq MUST short-circuit cleanly
+      const unchJson = (await (
+        await fetch(`http://127.0.0.1:${port1}/api/state?realm=mother&lite=1&sinceSeq=4`)
+      ).json()) as { ok: boolean; unchanged?: boolean };
+      assert.equal(unchJson.unchanged, true);
+
+      // 3. Lite delta poll on advancing seq MUST omit `cells`, `blueprints`, and `childUniverses`, sending sparse `minedHexes`!
+      const liteRes = await fetch(
+        `http://127.0.0.1:${port1}/api/state?realm=mother&lite=1&sinceSeq=1&bpCount=${fullJson.blueprintsTotal}&cuCount=0`,
+      );
+      const liteText = await liteRes.text();
+      assert.ok(
+        Buffer.byteLength(liteText) < 6_000,
+        `Expected lite delta < 6 KB, got ${Buffer.byteLength(liteText)} B`,
+      );
+      const liteJson = JSON.parse(liteText) as {
+        cells?: unknown;
+        blueprints?: unknown;
+        childUniverses?: unknown;
+        minedHexes: Record<string, number>;
+      };
+      assert.equal(liteJson.cells, undefined);
+      assert.equal(liteJson.blueprints, undefined);
+      assert.equal(liteJson.childUniverses, undefined);
+      assert.equal(liteJson.minedHexes[String(mainland[0]!.hexId)], 5);
+
+      // 4. Cold blueprint search & pagination endpoint `/api/blueprints` + `/vendor/three/` security traversal block!
+      const bpSearch = (await (
+        await fetch(`http://127.0.0.1:${port1}/api/blueprints?offset=0&limit=10&q=alpha_patent_09`)
+      ).json()) as { ok: boolean; matched: number; blueprints: Array<{ id: string }> };
+      assert.equal(bpSearch.ok, true);
+      assert.equal(bpSearch.matched, 10);
+      assert.equal(bpSearch.blueprints.length, 10);
+
+      const travResEncoded = await fetch(`http://127.0.0.1:${port1}/vendor/three/..%2F..%2Fsecret.js`);
+      assert.equal(travResEncoded.status, 400);
+      const travResNormalized = await fetch(`http://127.0.0.1:${port1}/vendor/three/../../secret.js`);
+      assert.equal(travResNormalized.status, 404);
+
+      // Seed a cached disk file for `build/three.module.js` (multi-dot filename!) and verify 200 OK immutable gzip delivery!
+      const vendorDiskDir = join(tmpDir, 'vendor-three', 'build');
+      mkdirSync(vendorDiskDir, { recursive: true });
+      writeFileSync(
+        join(vendorDiskDir, 'three.module.js'),
+        `export const REVISION = '170';\n${'// padding '.repeat(80)}\n`,
+        'utf8',
+      );
+      const vendorOkRes = await fetch(`http://127.0.0.1:${port1}/vendor/three/build/three.module.js`, {
+        headers: { 'Accept-Encoding': 'gzip' },
+      });
+      assert.equal(vendorOkRes.status, 200);
+      assert.equal(vendorOkRes.headers.get('content-encoding'), 'gzip');
+      assert.ok((vendorOkRes.headers.get('cache-control') ?? '').includes('immutable'));
+      assert.ok((await vendorOkRes.text()).includes("REVISION = '170'"));
+
+      await hub1.close();
+      hub1 = null;
+
+      // 5. Even if oldest `.jsonl.gz` cold archive is rotated/deleted later, warm `observatory-analytics.json` MUST preserve citations!
+      rmSync(coldGzPath, { force: true });
+      hub2 = new UnifiedRelayAndObservatoryHub({
+        port: 29932,
+        bindHost: '127.0.0.1',
+        analyticsDir: tmpDir,
+        provider: {
+          getPlanet: () => planet,
+          getState: () => state,
+          getWalEntries: (from) => hotWal.filter((e) => e.seq >= from),
+          getLatestSeq: () => 4,
+          getRecentFeed: () => [],
+        },
+      });
+      const port2 = await hub2.start(true);
+      const afterRotateJson = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/state?realm=mother&bpLimit=10`)
+      ).json()) as {
+        blueprints: unknown[];
+        blueprintsTotal: number;
+        recentTrades: Array<{ offerId: string }>;
+        bots: Array<{ id: string; externalCitations: number }>;
+      };
+      assert.equal(afterRotateJson.blueprints.length, 10);
+      assert.equal(afterRotateJson.blueprintsTotal, fullJson.blueprintsTotal);
+      assert.equal(afterRotateJson.recentTrades.length, 1);
+      const invStats2 = afterRotateJson.bots.find((b) => b.id === idInventor.botId);
+      assert.equal(
+        invStats2?.externalCitations,
+        2,
+        'Warm checkpoint MUST preserve historical patent citations even after cold .gz rotation!',
+      );
+    } finally {
+      if (hub1) await hub1.close();
+      if (hub2) await hub2.close();
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

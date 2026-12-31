@@ -11,6 +11,10 @@ import {
 import {
   CHILD_UNIVERSE_IGNITION_ENERGY_J,
   DARK_FOREST_EXPOSURE_THRESHOLD_WATTS,
+  DARK_FOREST_THERMODYNAMIC_FORK_EPOCH,
+  DYSON_INFRARED_EXPOSURE_MIRRORS,
+  PENROSE_QUASAR_JET_EXPOSURE_MG,
+  clampStellarEnergyBigInt,
   computeDysonSwarmEpochHarvestJ,
   computeLandauerBrainLimits,
   computeNuclearMassEnergyJ,
@@ -472,11 +476,52 @@ function deductStellarBigEnergy(bot: BotPhysicalState, costBigJ: bigint): void {
 function addStellarBigEnergy(bot: BotPhysicalState, gainBigJ: bigint): void {
   if (gainBigJ <= 0n) return;
   const currentBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
-  bot.stellarEnergyReserveJ = (currentBig + gainBigJ).toString();
+  bot.stellarEnergyReserveJ = clampStellarEnergyBigInt(currentBig + gainBigJ).toString();
   bot.energyJ = bot.maxBatteryJ;
   if (bot.status === 'DORMANT') {
     bot.status = 'ACTIVE';
   }
+}
+
+function exposeBotToDarkForest(state: WorldState, botId: string): void {
+  if (!state.exposedDarkForestTargets) {
+    state.exposedDarkForestTargets = [];
+  }
+  if (!state.exposedDarkForestTargets.includes(botId)) {
+    state.exposedDarkForestTargets.push(botId);
+    state.exposedDarkForestTargets.sort();
+  }
+}
+
+function removeBotFromDarkForestExposure(state: WorldState, botId: string): void {
+  if (!state.exposedDarkForestTargets) return;
+  const idx = state.exposedDarkForestTargets.indexOf(botId);
+  if (idx !== -1) {
+    state.exposedDarkForestTargets.splice(idx, 1);
+  }
+}
+
+function concealBotFromDarkForestIfQuiet(
+  state: WorldState,
+  bot: BotPhysicalState,
+  effectiveStarLum = state.stellarLuminosityPermille ?? 1_000,
+): void {
+  if (state.epoch < DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) return;
+  const mirrors = bot.dysonMirrorCount ?? 0;
+  if (mirrors < DYSON_INFRARED_EXPOSURE_MIRRORS || effectiveStarLum <= 0) {
+    removeBotFromDarkForestExposure(state, bot.botId);
+  }
+}
+
+function addSafeInventoryMg(bot: BotPhysicalState, matId: string, addMg: number): number {
+  if (addMg <= 0) return 0;
+  const cur = bot.inventoryMg[matId] ?? 0;
+  const room = Math.max(0, Number.MAX_SAFE_INTEGER - cur);
+  const actual = Math.min(addMg, room);
+  if (actual > 0) {
+    bot.inventoryMg[matId] = cur + actual;
+  }
+  return actual;
 }
 
 function deductMaterialOrThrow(
@@ -1229,13 +1274,20 @@ export function applyWorldAction(
 
       for (const bot of Object.values(next.bots)) {
         if (bot.status !== 'SLASHED') {
-          // O(1) Dyson Swarm Stellar Energy Collection
+          // O(1) Dyson Swarm Stellar Energy Collection + Freeman Dyson (1960) 10-Micron Infrared Waste-Heat Beacon
           if ((bot.dysonMirrorCount ?? 0) > 0) {
             const dysonGainJ = computeDysonSwarmEpochHarvestJ(
               bot.dysonMirrorCount!,
               effectiveStarLum,
             );
             addStellarBigEnergy(bot, dysonGainJ);
+            if (
+              next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH &&
+              bot.dysonMirrorCount! >= DYSON_INFRARED_EXPOSURE_MIRRORS &&
+              effectiveStarLum > 0
+            ) {
+              exposeBotToDarkForest(next, bot.botId);
+            }
           }
 
           // O(1) Von Neumann Probe Swarm Bulk Regolith & Iron Collection (boosted by Freeman Dyson low-temp Landauer scaling!)
@@ -1254,10 +1306,8 @@ export function applyWorldAction(
             );
             const activeProbes = Math.min(bot.vonNeumannProbeCount!, dysonScaledCap);
             if (activeProbes > 0) {
-              bot.inventoryMg['hematite_ore'] =
-                (bot.inventoryMg['hematite_ore'] ?? 0) + activeProbes * 250_000; // 0.25 kg Fe2O3/probe/epoch
-              bot.inventoryMg['quartz_sand'] =
-                (bot.inventoryMg['quartz_sand'] ?? 0) + activeProbes * 250_000; // 0.25 kg SiO2/probe/epoch
+              addSafeInventoryMg(bot, 'hematite_ore', activeProbes * 250_000); // 0.25 kg Fe2O3/probe/epoch
+              addSafeInventoryMg(bot, 'quartz_sand', activeProbes * 250_000); // 0.25 kg SiO2/probe/epoch
             }
           }
         }
@@ -1269,8 +1319,7 @@ export function applyWorldAction(
           const nextIntegrity = Math.max(0, currentIntegrity - wearDeltaPermille);
           if (nextIntegrity === 0) {
             delete bot.facilities[facId];
-            bot.inventoryMg['fired_ceramic'] =
-              (bot.inventoryMg['fired_ceramic'] ?? 0) + 1_500_000;
+            addSafeInventoryMg(bot, 'fired_ceramic', 1_500_000);
           } else {
             fac.integrityPermille = nextIntegrity;
           }
@@ -1298,20 +1347,72 @@ export function applyWorldAction(
                 victimPlanetNow !== targetSnapPlanet || victimCuNow !== targetSnapCu;
 
               if (!evadedAcrossStars) {
+                const prevMirrors = victim.dysonMirrorCount ?? 0;
+                const nextMirrors = Math.floor(prevMirrors / 2);
+                const destroyedMirrors = prevMirrors - nextMirrors;
+                const prevProbes = victim.vonNeumannProbeCount ?? 0;
+                const nextProbes = Math.floor(prevProbes / 2);
+                const destroyedProbes = prevProbes - nextProbes;
+                const victimStellarBefore = parseStellarEnergyBigInt(victim.stellarEnergyReserveJ);
+
                 for (const facId of Object.keys(victim.facilities)) {
                   if (facId !== GENESIS_CORE_FACILITY.facilityId) {
                     delete victim.facilities[facId];
                   }
                 }
                 if (victim.dysonMirrorCount) {
-                  victim.dysonMirrorCount = Math.floor(victim.dysonMirrorCount / 2);
+                  victim.dysonMirrorCount = nextMirrors;
                 }
                 if (victim.vonNeumannProbeCount) {
-                  victim.vonNeumannProbeCount = Math.floor(victim.vonNeumannProbeCount / 2);
+                  victim.vonNeumannProbeCount = nextProbes;
                 }
                 victim.energyJ = 0;
                 victim.stellarEnergyReserveJ = '0';
                 victim.status = 'DORMANT';
+
+                // Epoch >= 132 Conservation-of-Mass Orbital Debris Salvage & Plunder Law:
+                if (next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) {
+                  const attacker = next.bots[pkt.attackerBotId];
+                  if (
+                    attacker &&
+                    attacker.status !== 'SLASHED' &&
+                    attacker.botId !== victim.botId
+                  ) {
+                    // 1) 50% mass recovery of shattered Dyson Swarm mirrors (10kg steel + 1kg Si9N) & Von Neumann probes (2kg steel + 0.5kg Si9N)
+                    const salvagedSteelMg =
+                      destroyedMirrors * 5_000_000 + destroyedProbes * 1_000_000;
+                    const salvagedSi9nMg =
+                      destroyedMirrors * 500_000 + destroyedProbes * 250_000;
+                    addSafeInventoryMg(attacker, 'carbon_steel', salvagedSteelMg);
+                    addSafeInventoryMg(attacker, 'electronic_grade_silicon_9n', salvagedSi9nMg);
+
+                    // 2) Exact 1:1 milligram-conserving 30% warehouse plunder (overflow-safe via BigInt integer division!)
+                    for (const matId of Object.keys(victim.inventoryMg).sort()) {
+                      const vOwned = victim.inventoryMg[matId] ?? 0;
+                      if (vOwned <= 0) continue;
+                      const rawLootMg = Number((BigInt(vOwned) * 3n) / 10n);
+                      if (rawLootMg <= 0) continue;
+                      const transferredMg = addSafeInventoryMg(attacker, matId, rawLootMg);
+                      if (transferredMg > 0) {
+                        const rem = vOwned - transferredMg;
+                        if (rem <= 0) {
+                          delete victim.inventoryMg[matId];
+                        } else {
+                          victim.inventoryMg[matId] = rem;
+                        }
+                      }
+                    }
+
+                    // 3) 25% electromagnetic/plasma capture of victim's discharged stellar energy reserve
+                    const siphonedJ = victimStellarBefore / 4n;
+                    if (siphonedJ > 0n) {
+                      addStellarBigEnergy(attacker, siphonedJ);
+                    }
+                  }
+
+                  // Once smashed into a DORMANT crater below 500 Dyson mirrors, the crater cools out of infrared lock until it rebuilds or flares again
+                  concealBotFromDarkForestIfQuiet(next, victim, effectiveStarLum);
+                }
               }
             }
           }
@@ -1528,6 +1629,7 @@ export function applyWorldAction(
       if (next.epoch > 0) {
         bot.locationCommitEpoch = next.epoch;
       }
+      concealBotFromDarkForestIfQuiet(next, bot);
       return next;
     }
 
@@ -1564,6 +1666,7 @@ export function applyWorldAction(
       if (next.epoch > 0) {
         bot.locationCommitEpoch = next.epoch;
       }
+      concealBotFromDarkForestIfQuiet(next, bot);
       return next;
     }
 
@@ -1758,6 +1861,12 @@ export function applyWorldAction(
       deductMaterialOrThrow(bot, action.reactionMassMaterialId, action.massMg);
       const penroseYieldJ = computePenroseErgosphereEnergyJ(action.massMg);
       addStellarBigEnergy(bot, penroseYieldJ);
+      if (
+        next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH &&
+        action.massMg >= PENROSE_QUASAR_JET_EXPOSURE_MG
+      ) {
+        exposeBotToDarkForest(next, bot.botId);
+      }
       return next;
     }
 
@@ -1790,6 +1899,13 @@ export function applyWorldAction(
       deductStellarBigEnergy(bot, BigInt(action.mirrorCountToAdd) * 10_000_000_000n);
 
       bot.dysonMirrorCount = (bot.dysonMirrorCount ?? 0) + action.mirrorCountToAdd;
+      if (
+        next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH &&
+        bot.dysonMirrorCount >= DYSON_INFRARED_EXPOSURE_MIRRORS &&
+        (next.stellarLuminosityPermille ?? 1_000) > 0
+      ) {
+        exposeBotToDarkForest(next, bot.botId);
+      }
       return next;
     }
 
@@ -1831,13 +1947,7 @@ export function applyWorldAction(
 
       // Inverse-Square Dark Forest Law: >= 1 GW isotropic broadcast exposes planetary coordinates!
       if (powerW >= DARK_FOREST_EXPOSURE_THRESHOLD_WATTS) {
-        if (!next.exposedDarkForestTargets) {
-          next.exposedDarkForestTargets = [];
-        }
-        if (!next.exposedDarkForestTargets.includes(bot.botId)) {
-          next.exposedDarkForestTargets.push(bot.botId);
-          next.exposedDarkForestTargets.sort();
-        }
+        exposeBotToDarkForest(next, bot.botId);
       }
       return next;
     }
@@ -1885,7 +1995,9 @@ export function applyWorldAction(
 
       if (!next.lightConeQueue) next.lightConeQueue = [];
       const packetId = sha256Hex(
-        `LC_RKV:${attacker.botId}:${victim.botId}:${next.epoch}:${action.betaPermille}`,
+        next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH
+          ? `LC_RKV:${attacker.botId}:${victim.botId}:${next.epoch}:${action.betaPermille}:${next.lightConeQueue.length}`
+          : `LC_RKV:${attacker.botId}:${victim.botId}:${next.epoch}:${action.betaPermille}`,
       ).slice(0, 24);
       const snapPlanet = victim.currentPlanetIndex;
       const snapCu = victim.currentChildUniverseId;
@@ -1959,6 +2071,9 @@ export function applyWorldAction(
         fineStructureShiftPermille: cumulativeAlphaShift,
         energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
       });
+      if (next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) {
+        exposeBotToDarkForest(next, architect.botId);
+      }
       return next;
     }
   }
