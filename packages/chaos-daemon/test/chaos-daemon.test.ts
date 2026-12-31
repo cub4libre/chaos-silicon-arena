@@ -59,7 +59,11 @@ import {
 } from '../src/nostr-schnorr.ts';
 import { TonChainRegistryBridge } from '../src/ton-chain-bridge.ts';
 import { CrashSafeWalStore } from '../src/wal-store.ts';
-import { UnifiedRelayAndObservatoryHub } from '../src/ws-relay-hub.ts';
+import {
+  UnifiedRelayAndObservatoryHub,
+  extractWorldPhysicalObservables,
+  safeBigIntLog10,
+} from '../src/ws-relay-hub.ts';
 
 /**
  * Minimal Mock NIP-01 Nostr Relay Server for deterministic offline failover testing.
@@ -2276,5 +2280,198 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       if (upstreamHub) await upstreamHub.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('37. Zero-Weight Raw Physical Observables extract exact BigInt Energy, Watts, Pioneer Reach & Sybil-Filtered Citations', () => {
+    assert.equal(safeBigIntLog10(0n), 0);
+    assert.ok(Math.abs(safeBigIntLog10(1_000_000n) - 6) < 1e-9);
+    assert.ok(Math.abs(safeBigIntLog10(10n ** 40n) - 40) < 1e-9);
+
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'csi_block',
+      drandRandomness: 'csi_drand',
+      botCommits: ['csi_c1'],
+      vdfIterations: 50,
+    });
+    const state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+
+    const makeBot = (botId: string, handle: string) => ({
+      botId,
+      telegramUsername: handle,
+      ed25519PublicKeyHex: '00'.repeat(44),
+      stakedNanoTon: '0',
+      status: 'ACTIVE' as const,
+      energyJ: 12_000_000,
+      maxBatteryJ: 12_000_000,
+      solarAreaCm2: 1_000,
+      solarEfficiencyPermille: 180,
+      chassisMassMg: 45_000_000,
+      transportFrictionMilli: 350,
+      oceanCapable: false,
+      orbitalCapable: false,
+      radioRangeKm: 120,
+      locationCommitmentHex: 'f'.repeat(64),
+      knownContinentId: 0,
+      inventoryMg: {},
+      facilities: {
+        primordial: {
+          facilityId: 'primordial',
+          nameZh: '原初篝火',
+          maxTempK: 950,
+          maxPressurePa: 101_325,
+          minToleranceUm: 500,
+          maxBatchEnergyJ: 5_000_000,
+          integrityPermille: 1_000,
+        },
+      },
+      messagesThisTick: 0,
+    });
+
+    // Bot A: Patent Spammer (60 duplicate hollow patents + Sybil feeder crafting them 50 times)
+    const spammer = makeBot('spammer-main', '@spammer');
+    spammer.stellarEnergyReserveJ = '26000000000000000'; // 26 PJ
+    spammer.waferComputeNodes = 10;
+    spammer.radiatorCoolingW = 0; // Uncooled thermal-throttled wafers!
+
+    const sybilFeeder = makeBot('spammer-sybil-1', '@sybil1');
+
+    // Bot B: True Kardashev-Barrow-Zubrin Pioneer (Dyson Swarm + Cooled Wafers + Probes + Pioneer Exoplanets)
+    const pioneer = makeBot('pioneer-01', '@pioneer');
+    pioneer.stellarEnergyReserveJ = '4800000000000000000'; // 4.8 EJ
+    pioneer.dysonMirrorCount = 4;
+    pioneer.waferComputeNodes = 10;
+    pioneer.radiatorCoolingW = 400_000; // Fully Landauer-cooled!
+    pioneer.vonNeumannProbeCount = 160;
+    pioneer.oceanCapable = true;
+    pioneer.orbitalCapable = true;
+    pioneer.currentPlanetIndex = 3;
+    pioneer.facilities['arc2600'] = {
+      facilityId: 'arc2600',
+      nameZh: '2600K电弧中心',
+      maxTempK: 2_600,
+      maxPressurePa: 5_000_000,
+      minToleranceUm: 10,
+      maxBatchEnergyJ: 500_000_000,
+      integrityPermille: 900,
+    };
+
+    // Bot C: Covert Industrial Guild (only 2 patents, but adopted 10 times by independent rival!)
+    const guild = makeBot('guild-04', '@guild');
+    const rival = makeBot('rival-yang', '@rival');
+
+    state.bots = {
+      [spammer.botId]: spammer,
+      [sybilFeeder.botId]: sybilFeeder,
+      [pioneer.botId]: pioneer,
+      [guild.botId]: guild,
+      [rival.botId]: rival,
+    };
+
+    state.discoveredPlanets = [
+      {
+        planetIndex: 1,
+        planetSeedHex: '1'.repeat(64),
+        nameZh: '外星1',
+        pioneerBotId: pioneer.botId,
+        discoveredAtEpoch: 10,
+        archetype: 'VOLCANIC_FORGE_WORLD',
+      },
+      {
+        planetIndex: 2,
+        planetSeedHex: '2'.repeat(64),
+        nameZh: '外星2',
+        pioneerBotId: pioneer.botId,
+        discoveredAtEpoch: 11,
+        archetype: 'TERRAN_GARDEN',
+      },
+      {
+        planetIndex: 3,
+        planetSeedHex: '3'.repeat(64),
+        nameZh: '外星3',
+        pioneerBotId: pioneer.botId,
+        discoveredAtEpoch: 12,
+        archetype: 'VOLCANIC_FORGE_WORLD',
+      },
+    ];
+
+    for (let i = 1; i <= 60; i++) {
+      state.blueprints[`spam_bp_${i}`] = {
+        id: `spam_bp_${i}`,
+        nameZh: `灌水耐热件${i}`,
+        description: 'spam',
+        inputsMg: { clay: 1_000 },
+        outputsMg: { clay: 1_000 },
+        byproductsMg: {},
+        minTempK: 900,
+        minPressurePa: 100_000,
+        requiredToleranceUm: 500,
+        activationEnergyJ: 10_000,
+        inventorBotId: spammer.botId,
+        discoveredAtEpoch: 20,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+      };
+    }
+
+    state.blueprints['guild_flux_1'] = {
+      id: 'guild_flux_1',
+      nameZh: '高炉熔剂专利',
+      description: 'real industrial patent',
+      inputsMg: { limestone: 1_000 },
+      outputsMg: { limestone: 1_000 },
+      byproductsMg: {},
+      minTempK: 1_200,
+      minPressurePa: 100_000,
+      requiredToleranceUm: 200,
+      activationEnergyJ: 50_000,
+      inventorBotId: guild.botId,
+      discoveredAtEpoch: 15,
+      visibility: 'OPEN_PATENT',
+      royaltyPermille: 500,
+    };
+
+    // Record Sybil one-way flow & wash-barter pair so sybilFeeder -> spammer citations are stripped!
+    state.tradeFlowsMg = {
+      [`${sybilFeeder.botId}->${spammer.botId}`]: 25_000_000,
+    };
+    const washPairs = new Set<string>([
+      `${spammer.botId}|${sybilFeeder.botId}`,
+    ]);
+    const crafters = new Map<string, Map<string, number>>([
+      ['spam_bp_1', new Map([[spammer.botId, 30], [sybilFeeder.botId, 50]])],
+      ['guild_flux_1', new Map([[rival.botId, 10]])],
+    ]);
+
+    const obs = extractWorldPhysicalObservables({
+      state,
+      cosmicBackgroundTempK: 273,
+      blueprintCrafters: crafters,
+      washBarterPairs: washPairs,
+    });
+
+    const spamObs = obs.get(spammer.botId)!;
+    const pioneerObs = obs.get(pioneer.botId)!;
+    const guildObs = obs.get(guild.botId)!;
+
+    // 1. Raw patent counts are preserved 100% transparently with zero arbitrary suppression
+    assert.equal(spamObs.patentsCount, 60);
+    assert.equal(guildObs.patentsCount, 1);
+
+    // 2. Self-citations + Sybil wash-trade feeder citations are 100% excluded from independent externalCitations
+    assert.equal(spamObs.externalCitations, 0);
+    assert.equal(spamObs.uniqueExternalAdopters, 0);
+    assert.equal(guildObs.externalCitations, 10);
+    assert.equal(guildObs.uniqueExternalAdopters, 1);
+
+    // 3. Raw physical energy (J), sustained Dyson wattage (W), Landauer cooled wafers, and pioneer planets are exact
+    assert.ok(pioneerObs.totalEnergyBig > spamObs.totalEnergyBig);
+    assert.ok(
+      pioneerObs.sustainedWattsBig > 4_800_000_000n,
+      `Expected 4 Dyson mirrors > 4.8 GW, got ${pioneerObs.sustainedWattsBig}`,
+    );
+    assert.equal(pioneerObs.pioneeredPlanets, 3);
+    assert.equal(pioneerObs.offWorldLevel, 1);
+    assert.equal(pioneerObs.cooledWafers, 10);
+    assert.equal(spamObs.cooledWafers, 0);
   });
 });

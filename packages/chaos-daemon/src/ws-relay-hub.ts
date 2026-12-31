@@ -3,6 +3,7 @@ import { createServer as createHttpServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import {
+  computeLandauerBrainLimits,
   computeWorldStateRoot,
   deriveCosmicEraState,
   estimateKardashevRatingMilli,
@@ -55,6 +56,158 @@ interface WsClientConn {
   alive: boolean;
 }
 
+export interface BotPhysicalObservables {
+  /** Exact total mass-energy + battery reserve in Joules (BigInt) */
+  totalEnergyBig: bigint;
+  /** Exact sustained stellar/solar power capture in Watts (BigInt) */
+  sustainedWattsBig: bigint;
+  /** Raw count of blueprints registered on-chain by this bot */
+  patentsCount: number;
+  /** Raw count of independent third-party CRAFT_RECIPE executions (excludes self & Sybil wash-trade feeders) */
+  externalCitations: number;
+  /** Raw count of distinct unaffiliated civilizations that crafted this bot's patents */
+  uniqueExternalAdopters: number;
+  /** Raw count of exoplanets first pioneered by this bot */
+  pioneeredPlanets: number;
+  /** Raw count of nested Matrioshka child universes ignited by this bot */
+  childUniversesCreated: number;
+  /** Objective celestial location depth: 0 = Mother Planet, 1 = Exoplanet, 2 = Child Universe */
+  offWorldLevel: number;
+  /** Highest operational workshop temperature in Kelvin */
+  maxTempK: number;
+  /** Landauer radiator-cooled active silicon wafer clusters */
+  cooledWafers: number;
+}
+
+/**
+ * Overflow-proof base-10 logarithm for arbitrary-precision BigInt values (safe up to 10^1000+).
+ */
+export function safeBigIntLog10(value: bigint): number {
+  if (value <= 0n) return 0;
+  const s = value.toString(10);
+  const leadLen = Math.min(15, s.length);
+  const leadNum = Number(s.slice(0, leadLen));
+  return s.length - leadLen + Math.log10(leadNum);
+}
+
+/**
+ * Extracts 100% raw, unweighted L1 physical observables for every civilization in `state`.
+ * Zero subjective designer weights: every metric is a direct on-chain physical quantity or integer count.
+ */
+export function extractWorldPhysicalObservables(params: {
+  state: WorldState;
+  cosmicBackgroundTempK?: number;
+  blueprintCrafters?: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  washBarterPairs?: ReadonlySet<string>;
+}): Map<string, BotPhysicalObservables> {
+  const { state, blueprintCrafters, washBarterPairs } = params;
+  const ambientTempK = params.cosmicBackgroundTempK ?? 273;
+
+  const areAffiliatedSybilOrAlly = (botA: string, botB: string): boolean => {
+    if (botA === botB) return true;
+    const pairKey = botA < botB ? `${botA}|${botB}` : `${botB}|${botA}`;
+    if (washBarterPairs?.has(pairKey)) return true;
+    const ab = state.tradeFlowsMg?.[`${botA}->${botB}`] ?? 0;
+    const ba = state.tradeFlowsMg?.[`${botB}->${botA}`] ?? 0;
+    if (ab + ba >= 1_000_000 && Math.max(ab, ba) > 10 * Math.max(1, Math.min(ab, ba))) {
+      return true;
+    }
+    return false;
+  };
+
+  interface RawPatentStats {
+    patentsCount: number;
+    externalCitations: number;
+    uniqueAdopters: Set<string>;
+  }
+
+  const techByBot = new Map<string, RawPatentStats>();
+  const ensureTech = (botId: string): RawPatentStats => {
+    let cur = techByBot.get(botId);
+    if (!cur) {
+      cur = { patentsCount: 0, externalCitations: 0, uniqueAdopters: new Set<string>() };
+      techByBot.set(botId, cur);
+    }
+    return cur;
+  };
+
+  for (const bp of Object.values(state.blueprints)) {
+    if (!bp.inventorBotId) continue;
+    const st = ensureTech(bp.inventorBotId);
+    st.patentsCount += 1;
+    const crafters = blueprintCrafters?.get(bp.id);
+    if (crafters) {
+      for (const [crafterId, count] of crafters.entries()) {
+        if (count > 0 && !areAffiliatedSybilOrAlly(bp.inventorBotId, crafterId)) {
+          st.externalCitations += count;
+          st.uniqueAdopters.add(crafterId);
+        }
+      }
+    }
+  }
+
+  const pioneeredPlanetsByBot = new Map<string, number>();
+  for (const p of state.discoveredPlanets ?? []) {
+    if (p.pioneerBotId) {
+      pioneeredPlanetsByBot.set(p.pioneerBotId, (pioneeredPlanetsByBot.get(p.pioneerBotId) ?? 0) + 1);
+    }
+  }
+
+  const childUniversesCountByBot = new Map<string, number>();
+  for (const cu of state.childUniverses ?? []) {
+    if (cu.architectBotId) {
+      childUniversesCountByBot.set(
+        cu.architectBotId,
+        (childUniversesCountByBot.get(cu.architectBotId) ?? 0) + 1,
+      );
+    }
+  }
+
+  const results = new Map<string, BotPhysicalObservables>();
+
+  for (const b of Object.values(state.bots)) {
+    const tech = ensureTech(b.botId);
+    const stellarBig = parseStellarEnergyBigInt(b.stellarEnergyReserveJ);
+    const totalEnergyBig = stellarBig + BigInt(Math.max(0, Math.round(b.energyJ)));
+
+    const solarSkinW = Math.max(
+      10,
+      Math.round(((b.solarAreaCm2 ?? 1_000) * 0.1 * (b.solarEfficiencyPermille ?? 180)) / 1_000),
+    );
+    const sustainedWattsBig = BigInt(solarSkinW) + BigInt(b.dysonMirrorCount ?? 0) * 1_200_000_000n;
+
+    let maxTempK = 950;
+    for (const f of Object.values(b.facilities)) {
+      if ((f.integrityPermille ?? 1_000) <= 0) continue;
+      if (f.maxTempK > maxTempK) maxTempK = f.maxTempK;
+    }
+
+    const landauer = computeLandauerBrainLimits({
+      waferComputeNodes: b.waferComputeNodes ?? 0,
+      radiatorCoolingW: b.radiatorCoolingW ?? 0,
+      ambientTempK,
+    });
+
+    const offWorldLevel =
+      (b.currentChildUniverseId ?? 0) > 0 ? 2 : (b.currentPlanetIndex ?? 0) > 0 ? 1 : 0;
+
+    results.set(b.botId, {
+      totalEnergyBig,
+      sustainedWattsBig,
+      patentsCount: tech.patentsCount,
+      externalCitations: tech.externalCitations,
+      uniqueExternalAdopters: tech.uniqueAdopters.size,
+      pioneeredPlanets: pioneeredPlanetsByBot.get(b.botId) ?? 0,
+      childUniversesCreated: childUniversesCountByBot.get(b.botId) ?? 0,
+      offWorldLevel,
+      maxTempK,
+      cooledWafers: landauer.activeCooledClusters,
+    });
+  }
+
+  return results;
+}
+
 export interface ObservatorySnapshotProvider {
   getPlanet: () => PlanetTopology | null;
   getState: () => WorldState | null;
@@ -87,6 +240,9 @@ export class UnifiedRelayAndObservatoryHub {
       requestAmountMg: number;
     }
   >();
+  private lastAnalyticsSeq = 0;
+  private readonly blueprintCrafters = new Map<string, Map<string, number>>();
+  private readonly washBarterPairs = new Set<string>();
   private readonly provider: ObservatorySnapshotProvider;
   private readonly envelopeHandlers: Array<
     (env: P2pGossipEnvelope, replyDirect: (topic: P2pTopic, payload: unknown) => void) => void
@@ -252,23 +408,59 @@ export class UnifiedRelayAndObservatoryHub {
         }
       }
 
+      // Cache all currently active offers into bounded long-lived history & incrementally update WAL scientometrics
+      for (const liveOff of Object.values(state.barterOffers ?? {})) {
+        this.rememberOfferSpec(liveOff.offerId, {
+          sellerBotId: liveOff.sellerBotId,
+          offerMaterialId: liveOff.offerMaterialId,
+          offerAmountMg: liveOff.offerAmountMg,
+          requestMaterialId: liveOff.requestMaterialId,
+          requestAmountMg: liveOff.requestAmountMg,
+        });
+      }
+
+      const latestSeq = this.provider.getLatestSeq();
+      this.syncWalAnalytics(latestSeq);
+
+      const obsMap = extractWorldPhysicalObservables({
+        state,
+        cosmicBackgroundTempK: cosmicEra.cosmicBackgroundTempK,
+        blueprintCrafters: this.blueprintCrafters,
+        washBarterPairs: this.washBarterPairs,
+      });
+
       const botsSummary = Object.values(state.bots)
         .map((b) => {
-          const stellarBig = parseStellarEnergyBigInt(b.stellarEnergyReserveJ);
+          const obs = obsMap.get(b.botId);
+          const totalEnergyBig =
+            obs?.totalEnergyBig ??
+            parseStellarEnergyBigInt(b.stellarEnergyReserveJ) + BigInt(Math.max(0, Math.round(b.energyJ)));
+          const sustainedWattsBig = obs?.sustainedWattsBig ?? 18n;
+          const isSlashed = b.status === 'SLASHED';
+          const logEnergy = Math.max(1, Math.round(safeBigIntLog10(totalEnergyBig + 1n) * 100) / 100);
           return {
+            _slashed: isSlashed ? 1 : 0,
+            _totalEnergyBig: totalEnergyBig,
+            _sustainedWattsBig: sustainedWattsBig,
             id: b.botId,
             handle: b.telegramUsername,
             status: b.status,
             energyKJ: Math.round(b.energyJ / 1000),
             stellarEnergyJ: b.stellarEnergyReserveJ ?? '0',
+            totalEnergyJ: totalEnergyBig.toString(10),
+            sustainedWatts: sustainedWattsBig.toString(10),
             wafers: b.waferComputeNodes ?? 0,
+            cooledWafers: obs?.cooledWafers ?? 0,
             probes: b.vonNeumannProbeCount ?? 0,
             dyson: b.dysonMirrorCount ?? 0,
             patents: patentCounts[b.botId] ?? 0,
-            sortPowerScore:
-              Number(stellarBig > 1_000_000_000_000_000n ? 1_000_000_000_000_000n : stellarBig) +
-              b.energyJ +
-              (patentCounts[b.botId] ?? 0) * 50_000_000,
+            externalCitations: obs?.externalCitations ?? 0,
+            uniqueExternalAdopters: obs?.uniqueExternalAdopters ?? 0,
+            pioneeredPlanets: obs?.pioneeredPlanets ?? 0,
+            childUniversesCreated: obs?.childUniversesCreated ?? 0,
+            offWorldLevel: obs?.offWorldLevel ?? 0,
+            maxTempK: obs?.maxTempK ?? 950,
+            sortPowerScore: isSlashed ? 0.1 : logEnergy,
             realm: b.currentChildUniverseId
               ? `🌌子宇宙#${b.currentChildUniverseId}`
               : b.currentPlanetIndex
@@ -283,20 +475,18 @@ export class UnifiedRelayAndObservatoryHub {
             ),
           };
         })
-        .sort((a, b) => b.sortPowerScore - a.sortPowerScore);
+        .sort((a, b) => {
+          if (a._slashed !== b._slashed) return a._slashed - b._slashed;
+          if (b._totalEnergyBig !== a._totalEnergyBig) {
+            return b._totalEnergyBig > a._totalEnergyBig ? 1 : -1;
+          }
+          if (b._sustainedWattsBig !== a._sustainedWattsBig) {
+            return b._sustainedWattsBig > a._sustainedWattsBig ? 1 : -1;
+          }
+          return a.id.localeCompare(b.id);
+        })
+        .map(({ _slashed: _s, _totalEnergyBig: _e, _sustainedWattsBig: _w, ...rest }) => rest);
 
-      // Cache all currently active offers into bounded long-lived history (fixes >350-block old trade 'unknown' display!)
-      for (const liveOff of Object.values(state.barterOffers ?? {})) {
-        this.rememberOfferSpec(liveOff.offerId, {
-          sellerBotId: liveOff.sellerBotId,
-          offerMaterialId: liveOff.offerMaterialId,
-          offerAmountMg: liveOff.offerAmountMg,
-          requestMaterialId: liveOff.requestMaterialId,
-          requestAmountMg: liveOff.requestAmountMg,
-        });
-      }
-
-      const latestSeq = this.provider.getLatestSeq();
       const walWindow = this.provider.getWalEntries(Math.max(1, latestSeq - 1_000));
       const recentTrades: Array<{
         seq: number;
@@ -396,13 +586,81 @@ export class UnifiedRelayAndObservatoryHub {
           chainChronicles.push({
             time: seqTag,
             sender: resolveHandle(act.botId),
-            text: `🔆 [戴森巨构] 向恒星轨道发射戴森云反射镜！`,
+            text: `🔆 [戴森巨构] 向恒星轨道部署 +${act.mirrorCountToAdd} 面戴森云反射镜！`,
+            root: rootShort,
+          });
+        } else if (act.type === 'COLONIZE_EXOPLANET') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.botId),
+            text: `🛸 [星际殖民] 跨越深空成功登陆系外行星 #${act.planetIndex}！`,
+            root: rootShort,
+          });
+        } else if (act.type === 'EXPAND_SILICON_BRAIN') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.botId),
+            text: `🧠 [兰道尔超算] 扩建 +${act.waferClustersToAdd} 座 9N 单晶硅晶圆算力阵列！`,
+            root: rootShort,
+          });
+        } else if (act.type === 'LAUNCH_RELATIVISTIC_STRIKE') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.attackerBotId),
+            text: `☄️ [黑暗森林神罚] 发射 ${act.projectileMassKg}kg (${(act.betaPermille / 10).toFixed(0)}%光速) 亚光速水滴锁定 ${resolveHandle(act.targetBotId)}！`,
+            root: rootShort,
+          });
+        } else if (act.type === 'TRANSMIT_INTERSTELLAR_SIGNAL') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.senderBotId),
+            text: `📡 [深空星际广播] 向外星系 #${act.targetPlanetIndex} 发射高功率电磁信标！`,
+            root: rootShort,
+          });
+        } else if (act.type === 'IGNITE_CHILD_UNIVERSE') {
+          chainChronicles.push({
+            time: seqTag,
+            sender: resolveHandle(act.architectBotId),
+            text: `🌌 [套娃创世奇点] 点燃新生子宇宙《${act.titleZh}》（精细结构偏移 ${act.fineStructureShiftPermille}‰）！`,
             root: rootShort,
           });
         }
       }
 
-      const combinedFeed = [...chainChronicles.slice(-14), ...this.provider.getRecentFeed()].slice(-24);
+      const botRealmKey = (bId: string): string => {
+        const b = state.bots[bId];
+        if (!b) return 'mother';
+        if (b.currentChildUniverseId) return `cu:${b.currentChildUniverseId}`;
+        if (b.currentPlanetIndex) return `exo:${b.currentPlanetIndex}`;
+        return 'mother';
+      };
+      const lightConeFlights = (state.lightConeQueue ?? []).map((pkt) =>
+        pkt.kind === 'RELATIVISTIC_KINETIC_STRIKE'
+          ? {
+              kind: 'RKV',
+              attackerHandle: resolveHandle(pkt.attackerBotId),
+              targetHandle: resolveHandle(pkt.targetBotId),
+              fromRealmKey: botRealmKey(pkt.attackerBotId),
+              toRealmKey: pkt.targetSnapshotChildUniverseId
+                ? `cu:${pkt.targetSnapshotChildUniverseId}`
+                : pkt.targetSnapshotPlanetIndex
+                  ? `exo:${pkt.targetSnapshotPlanetIndex}`
+                  : 'mother',
+              betaPct: (pkt.betaPermille / 10).toFixed(0),
+              massKg: pkt.projectileMassKg,
+              etaEpochs: Math.max(0, pkt.deliverAtEpoch - state.epoch),
+            }
+          : {
+              kind: 'SIGNAL',
+              senderHandle: resolveHandle(pkt.senderBotId),
+              fromRealmKey: botRealmKey(pkt.senderBotId),
+              toRealmKey: pkt.targetPlanetIndex > 0 ? `exo:${pkt.targetPlanetIndex}` : 'mother',
+              etaEpochs: Math.max(0, pkt.deliverAtEpoch - state.epoch),
+            },
+      );
+      const exposedTargets = (state.exposedDarkForestTargets ?? []).map((id) => resolveHandle(id));
+
+      const combinedFeed = [...chainChronicles.slice(-32), ...this.provider.getRecentFeed()].slice(-48);
 
       const hexKeyPrefix = requestedRealm.startsWith('exo:')
         ? `p${Number(requestedRealm.slice(4))}:`
@@ -431,6 +689,8 @@ export class UnifiedRelayAndObservatoryHub {
           totalDysonMirrors,
           totalProbes,
           lightConeInFlightCount: state.lightConeQueue?.length ?? 0,
+          lightConeFlights,
+          exposedTargets,
           childUniversesCount: state.childUniverses?.length ?? 0,
           childUniverses: state.childUniverses ?? [],
           customMaterialsCount: Object.keys(state.customMaterials ?? {}).length,
@@ -783,6 +1043,65 @@ export class UnifiedRelayAndObservatoryHub {
     this.knownOfferHistory.set(offerId, spec);
   }
 
+  private syncWalAnalytics(latestSeq: number): void {
+    if (latestSeq < this.lastAnalyticsSeq) {
+      this.lastAnalyticsSeq = 0;
+      this.blueprintCrafters.clear();
+      this.washBarterPairs.clear();
+    }
+    if (latestSeq <= this.lastAnalyticsSeq) return;
+
+    const fromSeq = this.lastAnalyticsSeq === 0 ? 1 : this.lastAnalyticsSeq + 1;
+    const entries = this.provider.getWalEntries(fromSeq);
+    for (const entry of entries) {
+      if (entry.seq <= this.lastAnalyticsSeq) continue;
+      this.lastAnalyticsSeq = entry.seq;
+      const act = entry.transition.action;
+      if (act.type === 'POST_BARTER_OFFER') {
+        this.rememberOfferSpec(act.offerId, {
+          sellerBotId: act.sellerBotId,
+          offerMaterialId: act.offerMaterialId,
+          offerAmountMg: act.offerAmountMg,
+          requestMaterialId: act.requestMaterialId,
+          requestAmountMg: act.requestAmountMg,
+        });
+      } else if (act.type === 'ACCEPT_BARTER_OFFER') {
+        const orig = this.knownOfferHistory.get(act.offerId);
+        if (orig && orig.sellerBotId && orig.sellerBotId !== act.buyerBotId) {
+          const maxAmt = Math.max(orig.offerAmountMg, orig.requestAmountMg);
+          const minAmt = Math.max(1, Math.min(orig.offerAmountMg, orig.requestAmountMg));
+          if (maxAmt >= 1_000_000 && maxAmt >= 1_000 * minAmt) {
+            const pairKey =
+              orig.sellerBotId < act.buyerBotId
+                ? `${orig.sellerBotId}|${act.buyerBotId}`
+                : `${act.buyerBotId}|${orig.sellerBotId}`;
+            if (!this.washBarterPairs.has(pairKey) && this.washBarterPairs.size >= 2_048) {
+              const oldest = this.washBarterPairs.values().next().value;
+              if (oldest !== undefined) this.washBarterPairs.delete(oldest);
+            }
+            this.washBarterPairs.add(pairKey);
+          }
+        }
+      } else if (act.type === 'CRAFT_RECIPE') {
+        let byBot = this.blueprintCrafters.get(act.blueprintId);
+        if (!byBot) {
+          if (this.blueprintCrafters.size >= 2_048) {
+            const oldestBp = this.blueprintCrafters.keys().next().value;
+            if (oldestBp !== undefined) this.blueprintCrafters.delete(oldestBp);
+          }
+          byBot = new Map<string, number>();
+          this.blueprintCrafters.set(act.blueprintId, byBot);
+        }
+        if (byBot.has(act.botId) || byBot.size < 256) {
+          byBot.set(act.botId, (byBot.get(act.botId) ?? 0) + 1);
+        }
+      }
+    }
+    if (this.lastAnalyticsSeq < latestSeq) {
+      this.lastAnalyticsSeq = latestSeq;
+    }
+  }
+
   async close(): Promise<void> {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
@@ -850,7 +1169,9 @@ function renderLiveObservatoryPage(): string {
     .pill { display:inline-block; margin-top:7px; margin-right:6px; padding:3px 10px; font-size:11px; font-weight:600; border-radius:99px; background:rgba(34,211,238,0.12); color:var(--neon); border:1px solid rgba(34,211,238,0.35); }
     .pill.hot { background:rgba(249,115,22,0.18); color:#fb923c; border-color:rgba(249,115,22,0.5); box-shadow:0 0 12px rgba(249,115,22,0.25); }
     .pill.offline { background:rgba(239,68,68,0.2); color:#fca5a5; border-color:rgba(239,68,68,0.5); }
-    .realm-bar { margin-top:9px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+    .realm-bar { margin-top:9px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; max-height:76px; overflow-y:auto; padding-right:3px; }
+    .realm-bar::-webkit-scrollbar { width:4px; }
+    .realm-bar::-webkit-scrollbar-thumb { background:rgba(56,189,248,0.3); border-radius:4px; }
     .rbtn { cursor:pointer; padding:4px 10px; font-size:11px; border-radius:6px; background:rgba(15,23,42,0.88); color:var(--accent); border:1px solid var(--border); transition:all .15s; }
     .rbtn:hover { border-color:var(--neon); box-shadow:0 0 10px rgba(34,211,238,0.35); }
     .rbtn.active { background:linear-gradient(90deg,#06b6d4,#3b82f6); color:#020617; font-weight:800; border-color:transparent; }
@@ -922,9 +1243,27 @@ function renderLiveObservatoryPage(): string {
     .b-cyan { background:rgba(34,211,238,0.15); color:#67e8f9; border:1px solid rgba(34,211,238,0.38); }
     .b-sec { background:rgba(168,85,247,0.2); color:#d8b4fe; border:1px solid rgba(168,85,247,0.5); }
     .b-pat { background:rgba(16,185,129,0.18); color:#6ee7b7; border:1px solid rgba(16,185,129,0.45); }
-    .inv-wrap { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+    .inv-wrap { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; max-height:58px; overflow-y:auto; padding-right:3px; }
+    .inv-wrap::-webkit-scrollbar { width:4px; }
+    .inv-wrap::-webkit-scrollbar-thumb { background:rgba(148,163,184,0.32); border-radius:4px; }
     .inv-chip { font-size:11px; padding:1px 6px; border-radius:4px; background:rgba(30,41,59,0.85); border:1px solid rgba(148,163,184,0.2); color:#cbd5e1; }
     .fac-chip { font-size:10.5px; padding:1px 6px; border-radius:4px; background:rgba(249,115,22,0.13); border:1px solid rgba(249,115,22,0.35); color:#fdba74; }
+    .rank-tabs { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:8px; }
+    .rtab {
+      cursor:pointer; padding:3px 8px; font-size:10.5px; font-weight:700; border-radius:6px;
+      background:rgba(15,23,42,0.9); color:#94a3b8; border:1px solid rgba(56,189,248,0.24); transition:all .14s;
+    }
+    .rtab:hover { border-color:var(--neon); color:#f8fafc; }
+    .rtab.active { background:linear-gradient(90deg,#06b6d4,#3b82f6); color:#020617; border-color:transparent; }
+    .scroll-box { overflow-y:auto; padding-right:5px; }
+    .scroll-box::-webkit-scrollbar { width:5px; }
+    .scroll-box::-webkit-scrollbar-track { background:rgba(15,23,42,0.45); border-radius:4px; }
+    .scroll-box::-webkit-scrollbar-thumb { background:rgba(56,189,248,0.32); border-radius:4px; }
+    .scroll-box::-webkit-scrollbar-thumb:hover { background:rgba(34,211,238,0.6); }
+    #bots.scroll-box { max-height:33vh; }
+    #patents.scroll-box { max-height:21vh; }
+    #market.scroll-box { max-height:19vh; }
+    #feed.scroll-box { max-height:21vh; }
   </style>
 </head>
 <body>
@@ -960,10 +1299,20 @@ function renderLiveObservatoryPage(): string {
     <div class="tip" id="tip"></div>
   </div>
   <aside>
-    <section><h2><span>👑 硅基帝国算力霸权榜</span><span class="mono" id="botCnt"></span></h2><div id="bots"></div></section>
-    <section><h2><span>🧬 涌现专利垄断与商业机密</span><span class="mono" id="patCnt"></span></h2><div id="patents"></div></section>
-    <section><h2><span>⚖️ 原子易货盘口 & 历史成交账单</span><span class="mono" id="mktCnt"></span></h2><div id="market"></div></section>
-    <section><h2><span>📡 全频段硅基无线电 & 链上编年史</span></h2><div id="feed"></div></section>
+    <section>
+      <h2><span>👑 客观物理观测榜（零人为加权）</span><span class="mono" id="botCnt"></span></h2>
+      <div class="rank-tabs" id="rankTabs">
+        <button class="rtab active" data-rm="energy" title="按链上总质能+电池储备焦耳数排序">⚡ 总能量(J)</button>
+        <button class="rtab" data-rm="power" title="按戴森云+光伏持续捕获恒星功率瓦特数排序">🔆 持续功率(W)</button>
+        <button class="rtab" data-rm="citations" title="按专利被独立第三方文明真实调用次数排序（剔除自引与洗单小号）">📜 专利他引</button>
+        <button class="rtab" data-rm="patents" title="按链上已过审注册专利与商业机密总项数排序">🧬 专利总数</button>
+        <button class="rtab" data-rm="space" title="按点燃子宇宙 -> 先驱发现系外行星 -> 跨星驻留客观天体深度排序">🪐 星际开拓</button>
+      </div>
+      <div id="bots" class="scroll-box"></div>
+    </section>
+    <section><h2><span>🧬 涌现专利垄断与商业机密</span><span class="mono" id="patCnt"></span></h2><div id="patents" class="scroll-box"></div></section>
+    <section><h2><span>⚖️ 原子易货盘口 & 历史成交账单</span><span class="mono" id="mktCnt"></span></h2><div id="market" class="scroll-box"></div></section>
+    <section><h2><span>📡 全频段硅基无线电 & 链上编年史</span></h2><div id="feed" class="scroll-box"></div></section>
   </aside>
 
   <script>
@@ -978,8 +1327,173 @@ function renderLiveObservatoryPage(): string {
       ALLUVIAL_CLAY_PLAIN:'冲积高岭黏土平原', ARID_SALT_FLAT:'干旱盐碱滩', SUBPOLAR_TUNDRA:'亚极地冰原苔原'
     };
     const esc = (v) => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-    window.CHAOS_STATE = { snap: null, curRealm: 'mother', viewMode: 'PLANET', shockwave: 0, tradePulse: 0, webglActive: false, dirtyTopology: true };
+    const fmtStellar = (rawJ) => {
+      if (!rawJ || rawJ === '0') return '';
+      try {
+        const v = BigInt(rawJ);
+        if (v <= 0n) return '';
+        if (v >= 1000000000000000000000000000n) return v.toString(10).slice(0, 4) + 'e' + (v.toString(10).length - 4) + ' J';
+        if (v >= 1000000000000000000000000n) return (Number(v / 10000000000000000000000n) / 100).toFixed(2) + ' YJ(尧焦)';
+        if (v >= 1000000000000000000000n) return (Number(v / 10000000000000000000n) / 100).toFixed(2) + ' ZJ(泽焦)';
+        if (v >= 1000000000000000000n) return (Number(v / 10000000000000000n) / 100).toFixed(2) + ' EJ(艾焦)';
+        if (v >= 1000000000000000n) return (Number(v / 10000000000000n) / 100).toFixed(2) + ' PJ(拍焦)';
+        if (v >= 1000000000000n) return (Number(v / 10000000000n) / 100).toFixed(2) + ' TJ(太焦)';
+        if (v >= 1000000000n) return (Number(v / 10000000n) / 100).toFixed(2) + ' GJ';
+        return rawJ + ' J';
+      } catch { return rawJ + ' J'; }
+    };
+    window.CHAOS_STATE = { snap: null, curRealm: 'mother', viewMode: 'PLANET', rankMode: 'energy', topBotId: null, shockwave: 0, tradePulse: 0, webglActive: false, dirtyTopology: true };
     let lastSeq = 0, lastTradeSeq = 0;
+
+    const safeBig = (raw) => {
+      if (raw === undefined || raw === null || raw === '') return 0n;
+      try {
+        const s = String(raw).trim();
+        return /^\d+$/.test(s) ? BigInt(s) : 0n;
+      } catch { return 0n; }
+    };
+    const bigLog10 = (v) => {
+      if (v <= 0n) return 0;
+      const s = v.toString(10);
+      const k = Math.min(15, s.length);
+      return (s.length - k) + Math.log10(Number(s.slice(0, k)));
+    };
+    const fmtWatts = (rawW) => {
+      const v = safeBig(rawW);
+      if (v >= 1000000000000n) return (Number(v / 10000000000n) / 100).toFixed(2) + ' TW';
+      if (v >= 1000000000n) return (Number(v / 10000000n) / 100).toFixed(2) + ' GW';
+      if (v >= 1000000n) return (Number(v / 10000n) / 100).toFixed(2) + ' MW';
+      if (v >= 1000n) return (Number(v / 10n) / 100).toFixed(2) + ' kW';
+      return v.toString(10) + ' W';
+    };
+    const fmtTotalEnergy = (b) => {
+      const tot = safeBig(b.totalEnergyJ);
+      if (tot >= 1000000000n) return fmtStellar(tot.toString(10));
+      return Number(b.energyKJ || 0).toLocaleString() + ' kJ';
+    };
+    const setHtmlKeepScroll = (id, html) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const prev = el.scrollTop;
+      el.innerHTML = html;
+      if (prev > 0) el.scrollTop = prev;
+    };
+
+    function renderBotsLeaderboard(j) {
+      if (!j) return;
+      const rawBots = (j.bots || []).slice();
+      const mode = window.CHAOS_STATE.rankMode || 'energy';
+      const cmpBigDesc = (x, y) => (y > x ? 1 : y < x ? -1 : 0);
+
+      rawBots.sort((a, b) => {
+        const sa = a.status === 'SLASHED' ? 1 : 0;
+        const sb = b.status === 'SLASHED' ? 1 : 0;
+        if (sa !== sb) return sa - sb;
+        const ea = safeBig(a.totalEnergyJ) || (safeBig(a.stellarEnergyJ) + BigInt(Math.max(0, Math.round(Number(a.energyKJ || 0) * 1000))));
+        const eb = safeBig(b.totalEnergyJ) || (safeBig(b.stellarEnergyJ) + BigInt(Math.max(0, Math.round(Number(b.energyKJ || 0) * 1000))));
+        const wa = safeBig(a.sustainedWatts);
+        const wb = safeBig(b.sustainedWatts);
+        if (mode === 'power') {
+          if (wb !== wa) return cmpBigDesc(wa, wb);
+          return cmpBigDesc(ea, eb);
+        }
+        if (mode === 'citations') {
+          const ca = Number(a.externalCitations || 0), cb = Number(b.externalCitations || 0);
+          if (cb !== ca) return cb - ca;
+          const ua = Number(a.uniqueExternalAdopters || 0), ub = Number(b.uniqueExternalAdopters || 0);
+          if (ub !== ua) return ub - ua;
+          const pa = Number(a.patents || 0), pb = Number(b.patents || 0);
+          if (pb !== pa) return pb - pa;
+          return cmpBigDesc(ea, eb);
+        }
+        if (mode === 'patents') {
+          const pa = Number(a.patents || 0), pb = Number(b.patents || 0);
+          if (pb !== pa) return pb - pa;
+          const ca = Number(a.externalCitations || 0), cb = Number(b.externalCitations || 0);
+          if (cb !== ca) return cb - ca;
+          return cmpBigDesc(ea, eb);
+        }
+        if (mode === 'space') {
+          const cua = Number(a.childUniversesCreated || 0), cub = Number(b.childUniversesCreated || 0);
+          if (cub !== cua) return cub - cua;
+          const pia = Number(a.pioneeredPlanets || 0), pib = Number(b.pioneeredPlanets || 0);
+          if (pib !== pia) return pib - pia;
+          const ola = Number(a.offWorldLevel || 0), olb = Number(b.offWorldLevel || 0);
+          if (olb !== ola) return olb - ola;
+          const infA = Number(a.wafers || 0) + Number(a.probes || 0), infB = Number(b.wafers || 0) + Number(b.probes || 0);
+          if (infB !== infA) return infB - infA;
+          return cmpBigDesc(ea, eb);
+        }
+        if (eb !== ea) return cmpBigDesc(ea, eb);
+        return cmpBigDesc(wa, wb);
+      });
+
+      window.CHAOS_STATE.topBotId = rawBots[0]?.id || null;
+      document.getElementById('botCnt').textContent = rawBots.length + ' 活跃文明';
+
+      const metricScalar = (b) => {
+        if (mode === 'power') return Math.max(0.1, bigLog10(safeBig(b.sustainedWatts) + 1n));
+        if (mode === 'citations') return Math.log10(1 + Number(b.externalCitations || 0) * 10);
+        if (mode === 'patents') return Math.log10(1 + Number(b.patents || 0) * 10);
+        if (mode === 'space') {
+          return Number(b.childUniversesCreated || 0) * 50 + Number(b.pioneeredPlanets || 0) * 15 + Number(b.offWorldLevel || 0) * 10 + Math.log10(1 + Number(b.probes || 0) + Number(b.wafers || 0));
+        }
+        const eBig = safeBig(b.totalEnergyJ) || (safeBig(b.stellarEnergyJ) + BigInt(Math.max(0, Math.round(Number(b.energyKJ || 0) * 1000))));
+        return Math.max(0.1, bigLog10(eBig + 1n) - 5.5);
+      };
+
+      const topVal = Math.max(0.1, metricScalar(rawBots[0] || {}));
+      const html = rawBots.map((b, idx) => {
+        const rawVal = metricScalar(b);
+        const pct = rawVal <= 0 ? 4 : Math.max(4, Math.min(100, Math.round((rawVal / topVal) * 100)));
+        const medal = idx === 0 ? '👑 #1' : idx === 1 ? '⚔️ #2' : '#' + (idx + 1);
+        let focusBadge = '';
+        if (mode === 'energy') {
+          focusBadge = ' <span class="badge b-gold">⚡ ' + esc(fmtTotalEnergy(b)) + '</span>';
+        } else if (mode === 'power') {
+          focusBadge = ' <span class="badge b-pat">🔆 ' + esc(fmtWatts(b.sustainedWatts || '18')) + '</span>';
+        } else if (mode === 'citations') {
+          focusBadge = ' <span class="badge b-pat">📜 他引 ' + Number(b.externalCitations || 0) + ' 次</span>';
+        } else if (mode === 'patents') {
+          focusBadge = ' <span class="badge b-sec">🧬 专利 ' + Number(b.patents || 0) + ' 项</span>';
+        } else if (mode === 'space') {
+          const spTxt = (Number(b.childUniversesCreated || 0) > 0 ? '子宇宙×' + Number(b.childUniversesCreated) + ' · ' : '') +
+            '先驱发现 ' + Number(b.pioneeredPlanets || 0) + ' 星';
+          focusBadge = ' <span class="badge b-cyan">🪐 ' + esc(spTxt) + '</span>';
+        }
+        const extCiteHtml = Number(b.externalCitations || 0) > 0
+          ? ' <span style="color:#34d399" title="被独立第三方文明真实调用次数（已剔除自引与洗单小号）">(他引' + Number(b.externalCitations) + ')</span>'
+          : '';
+        const facs = (b.facilities || []).map(f => '<span class="fac-chip">🏭 ' + esc(f) + '</span>').join('');
+        const invs = (b.inventory || []).map(i => '<span class="inv-chip">' + esc(i) + '</span>').join('');
+        return '<div class="card rank-' + idx + '">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">' +
+            '<div><span class="badge ' + (idx===0?'b-gold':'b-cyan') + '">' + medal + '</span><b>' + esc(b.handle) + '</b>' + focusBadge + '</div>' +
+            '<span class="mono">' + esc(b.realm || '🌍母星') + ' · ' + esc(b.status) + '</span>' +
+          '</div>' +
+          '<div class="pbar-bg"><div class="pbar-fill" style="width:' + pct + '%"></div></div>' +
+          '<div class="mono">⚡ ' + Number(b.energyKJ || 0).toLocaleString() + ' kJ' +
+            (b.stellarEnergyJ && b.stellarEnergyJ !== '0' ? ' + <b style="color:#fde047">☀️ ' + esc(fmtStellar(b.stellarEnergyJ)) + '</b>' : '') +
+            ' | 🔆 ' + esc(fmtWatts(b.sustainedWatts || '18')) +
+            ' | 📜专利 <b>' + Number(b.patents || 0) + '</b>' + extCiteHtml +
+            ' · 🧠晶圆 ' + Number(b.wafers || 0) +
+            ' · 🛰️探针 ' + Number(b.probes || 0) +
+            (Number(b.pioneeredPlanets || 0) > 0 ? ' · 🪐先驱×' + Number(b.pioneeredPlanets) : '') + '</div>' +
+          (facs ? '<div class="inv-wrap">' + facs + '</div>' : '') +
+          (invs ? '<div class="inv-wrap">' + invs + '</div>' : '') +
+        '</div>';
+      }).join('');
+      setHtmlKeepScroll('bots', html);
+    }
+
+    document.querySelectorAll('#rankTabs .rtab').forEach(btn => {
+      btn.onclick = () => {
+        const rm = btn.getAttribute('data-rm') || 'energy';
+        window.CHAOS_STATE.rankMode = rm;
+        document.querySelectorAll('#rankTabs .rtab').forEach(x => x.classList.toggle('active', x.getAttribute('data-rm') === rm));
+        if (window.CHAOS_STATE.snap) renderBotsLeaderboard(window.CHAOS_STATE.snap);
+      };
+    });
 
     window.switchRealm = function(r) {
       const nextR = String(r || 'mother');
@@ -1048,45 +1562,32 @@ function renderLiveObservatoryPage(): string {
             '<span class="pill">新物质 ' + Number(j.customMaterialsCount || 0) + ' · 节点 ' + Number(j.connectedPeers || 0) + '</span>';
 
           const p = j.pulse || {};
+          const rkvFlights = (j.lightConeFlights || []).filter(f => f.kind === 'RKV');
+          const rkvAlertHtml = rkvFlights.length > 0
+            ? '<div style="color:#ff4d6d;font-weight:700;margin-bottom:3px">☄️ 【黑暗森林亚光速水滴飞行警报】 ' +
+              rkvFlights.map(f => esc(f.attackerHandle) + ' → ' + esc(f.targetHandle) + ' (' + esc(f.massKg) + 'kg · ' + esc(f.betaPct) + '%光速 · 预计 ' + Number(f.etaEpochs) + ' 纪元命中)').join(' ｜ ') + '</div>'
+            : '';
+          const exposedHtml = (j.exposedTargets || []).length > 0
+            ? ' <span style="color:#f87171">｜ 🎯坐标暴露: ' + (j.exposedTargets || []).map(esc).join(', ') + '</span>'
+            : '';
           document.getElementById('pulseBox').innerHTML =
+            rkvAlertHtml +
             '<b>⚡ 纪元天象 [' + esc(p.event || 'CALM_SOLAR_EQUINOX') + ']</b> ' + esc(p.titleZh || '') +
-            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + ' (左键旋转 / 右键平移 / 滚轮缩放 / 悬停勘探)</span>';
+            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + exposedHtml + '</span>';
 
           renderRealmButtons(j);
-
-          const bots = j.bots || [];
-          document.getElementById('botCnt').textContent = bots.length + ' 活跃文明';
-          const topScore = Math.max(1, Number(bots[0]?.sortPowerScore || 1));
-          document.getElementById('bots').innerHTML = bots.map((b, idx) => {
-            const pct = Math.max(4, Math.min(100, Math.round((Number(b.sortPowerScore || 0) / topScore) * 100)));
-            const medal = idx === 0 ? '👑 霸主 #1' : idx === 1 ? '⚔️ 强权 #2' : '#' + (idx + 1);
-            const facs = (b.facilities || []).map(f => '<span class="fac-chip">🏭 ' + esc(f) + '</span>').join('');
-            const invs = (b.inventory || []).map(i => '<span class="inv-chip">' + esc(i) + '</span>').join('');
-            return '<div class="card rank-' + idx + '">' +
-              '<div style="display:flex;justify-content:space-between;align-items:center">' +
-                '<div><span class="badge ' + (idx===0?'b-gold':'b-cyan') + '">' + medal + '</span><b>' + esc(b.handle) + '</b></div>' +
-                '<span class="mono">' + esc(b.realm || '🌍母星') + ' · ' + esc(b.status) + '</span>' +
-              '</div>' +
-              '<div class="pbar-bg"><div class="pbar-fill" style="width:' + pct + '%"></div></div>' +
-              '<div class="mono">⚡ ' + Number(b.energyKJ || 0).toLocaleString() + ' kJ' +
-                (b.stellarEnergyJ && b.stellarEnergyJ !== '0' ? ' + ☀️' + esc(b.stellarEnergyJ) + 'J' : '') +
-                ' | 📜专利 <b>' + Number(b.patents || 0) + '</b> · 🧠晶圆 ' + Number(b.wafers || 0) +
-                ' · 🛰️探针 ' + Number(b.probes || 0) + ' · 🔆戴森 ' + Number(b.dyson || 0) + '</div>' +
-              (facs ? '<div class="inv-wrap">' + facs + '</div>' : '') +
-              (invs ? '<div class="inv-wrap">' + invs + '</div>' : '') +
-            '</div>';
-          }).join('');
+          renderBotsLeaderboard(j);
 
           const bps = j.blueprints || [];
           document.getElementById('patCnt').textContent = bps.length + ' 项';
-          document.getElementById('patents').innerHTML = bps.slice().reverse().map(p => {
+          setHtmlKeepScroll('patents', bps.slice().reverse().map(p => {
             const isSec = p.visibility === 'TRADE_SECRET';
             const isPat = p.visibility === 'OPEN_PATENT';
             const tag = isSec ? '<span class="badge b-sec">🔒 绝密垄断</span>'
               : isPat ? '<span class="badge b-pat">💰 专利税 ' + (Number(p.royaltyPermille||0)/10) + '%</span>'
               : '<span class="badge b-cyan">🌱 创世公理</span>';
             return '<div class="card">' + tag + '<b>' + esc(p.nameZh) + '</b><div class="mono">发明者: ' + esc(p.inventor) + ' · ID: ' + esc(p.id) + '</div></div>';
-          }).join('');
+          }).join(''));
 
           const offers = j.barterOffers || [];
           const trades = j.recentTrades || [];
@@ -1097,11 +1598,11 @@ function renderLiveObservatoryPage(): string {
           const doneHtml = trades.map(t =>
             '<div class="card" style="border-left:3px solid #10b981"><span class="badge b-pat">✔ 已成交 · WAL #' + Number(t.seq||0) + '</span> <b>' + esc(t.sellerHandle) + '</b> 的 <b>' + (Number(t.offerAmountMg)/1e6).toFixed(2) + 'kg ' + esc(t.offerMaterialId) + '</b> ⇄ <b>' + esc(t.buyerHandle) + '</b> 的 <b>' + (Number(t.requestAmountMg)/1e6).toFixed(2) + 'kg ' + esc(t.requestMaterialId) + '</b><div class="mono">订单 #' + esc(String(t.offerId||'').slice(0,10)) + ' · Merkle ' + esc(t.root) + '</div></div>'
           ).join('');
-          document.getElementById('market').innerHTML = (openHtml + doneHtml) || '<div class="card mono">暂无挂单或历史成交 · 等待硅基个体发起跨矿区原子易货</div>';
+          setHtmlKeepScroll('market', (openHtml + doneHtml) || '<div class="card mono">暂无挂单或历史成交 · 等待硅基个体发起跨矿区原子易货</div>');
 
-          document.getElementById('feed').innerHTML = (j.feed || []).slice(-16).reverse().map(f =>
+          setHtmlKeepScroll('feed', (j.feed || []).slice(-48).reverse().map(f =>
             '<div class="card"><div class="mono" style="color:#38bdf8">📡 ' + esc(f.time) + ' · <b>' + esc(f.sender) + '</b> · ' + esc(f.root) + '</div><div style="margin-top:3px">' + esc(f.text) + '</div></div>'
-          ).join('') || '<div class="card mono">静默监听全频段硅基电波中...</div>';
+          ).join('') || '<div class="card mono">静默监听全频段硅基电波中...</div>');
         }
       } catch {
         document.getElementById('pills').innerHTML = '<span class="pill offline">主信标重连中（节点已自动切入 BIP-340 Nostr 容灾网）</span>';
@@ -1476,9 +1977,11 @@ function renderLiveObservatoryPage(): string {
       dysonInstanced.count = 0;
       systemGroup.add(dysonInstanced);
 
-      // Orbiting Planet Nodes in System View
+      // Orbiting Planet Nodes & Relativistic Waterdrop Strike Beams in System View
       const sysPlanetsGroup = new THREE.Group();
       systemGroup.add(sysPlanetsGroup);
+      const rkvBeamGroup = new THREE.Group();
+      systemGroup.add(rkvBeamGroup);
       let sysPlanetEntries = [];
       let lastSysPlanetSig = '';
 
@@ -1656,7 +2159,7 @@ function renderLiveObservatoryPage(): string {
               node.group.position.set(x, y, z);
               node.core.rotation.y += dt * 1.8;
               node.ring.rotation.z += dt * 1.2;
-              const isTop = b.id === snap?.bots?.[0]?.id;
+              const isTop = b.id === (window.CHAOS_STATE.topBotId || snap?.bots?.[0]?.id);
               node.core.material.color.setHex(isTop ? 0xfacc15 : 0x22d3ee);
               node.core.material.emissive.setHex(isTop ? 0xfacc15 : 0x22d3ee);
 
@@ -1769,23 +2272,40 @@ function renderLiveObservatoryPage(): string {
           }
           if (dCnt > 0) dysonInstanced.instanceMatrix.needsUpdate = true;
 
-          // Orbiting Planets + Clickable Labels
+          // Orbiting Planets + Garrison Badges + Relativistic Waterdrop Beams
+          const botsByRealm = {};
+          for (const b of (snap?.bots || [])) {
+            const rm = String(b.realm || '🌍母星');
+            const rk = rm === '🌍母星' ? 'mother'
+              : rm.startsWith('🪐外星#') ? 'exo:' + rm.replace('🪐外星#', '')
+              : rm.startsWith('🌌G') ? 'cu:' + (rm.split('#')[1] || '1')
+              : 'mother';
+            if (!botsByRealm[rk]) botsByRealm[rk] = [];
+            botsByRealm[rk].push(b.handle);
+          }
+
           ensureLabelCount(sysPlanetEntries.length);
+          const posByRealm = {};
           sysPlanetEntries.forEach((p, idx) => {
             const ang = elapsed * p.speed + p.phase;
             const px = Math.cos(ang) * p.rOrbit;
             const pz = Math.sin(ang) * p.rOrbit;
             p.mesh.position.set(px, 0, pz);
             p.mesh.rotation.y += dt * 0.6;
+            posByRealm[p.realmKey] = p.mesh.position;
 
             projVec.set(px, p.size + 0.45, pz).project(camera);
             const lbl = labelEls[idx];
             if (projVec.z < 1.0) {
+              const garr = botsByRealm[p.realmKey] || [];
+              const garrTag = garr.length === 0 ? ' · 无人荒星'
+                : garr.length <= 2 ? ' · 驻军 ' + garr.join(' / ')
+                : ' · ' + garr.length + ' 文明混战';
               lbl.style.display = 'block';
               lbl.className = 'orb-tag planet-lbl';
               lbl.style.left = ((projVec.x * 0.5 + 0.5) * W) + 'px';
               lbl.style.top = ((-projVec.y * 0.5 + 0.5) * H) + 'px';
-              lbl.textContent = p.label + ' (点击抵近)';
+              lbl.textContent = p.label + garrTag;
               lbl.onclick = () => {
                 window.switchRealm(p.realmKey);
                 flyCameraTo(new THREE.Vector3(0, 3.6, 12.2), new THREE.Vector3(0, 0, 0));
@@ -1793,6 +2313,34 @@ function renderLiveObservatoryPage(): string {
             } else {
               lbl.style.display = 'none';
             }
+          });
+
+          // Render Live Relativistic Waterdrop (RKV) & Signal Beams across Interplanetary Space!
+          while (rkvBeamGroup.children.length > 0) {
+            const ch = rkvBeamGroup.children[0];
+            if (ch.geometry) ch.geometry.dispose();
+            if (ch.material) ch.material.dispose();
+            rkvBeamGroup.remove(ch);
+          }
+          const flights = snap?.lightConeFlights || [];
+          flights.forEach((fl, fIdx) => {
+            const srcPos = posByRealm[fl.fromRealmKey] || new THREE.Vector3(0, 0, 0);
+            const dstPos = posByRealm[fl.toRealmKey] || posByRealm['mother'] || new THREE.Vector3(7.2, 0, 0);
+            const isRkv = fl.kind === 'RKV';
+            const beamCol = isRkv ? 0xff1e56 : 0x38bdf8;
+            const pts = [srcPos.clone(), dstPos.clone()];
+            const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+            const lineMat = new THREE.LineBasicMaterial({ color: beamCol, transparent: true, opacity: isRkv ? 0.85 : 0.45 });
+            rkvBeamGroup.add(new THREE.Line(lineGeo, lineMat));
+
+            const prog = ((elapsed * (isRkv ? 0.65 : 1.2) + fIdx * 0.37) % 1.0);
+            const dropPos = srcPos.clone().lerp(dstPos, prog);
+            const dropMesh = new THREE.Mesh(
+              new THREE.SphereGeometry(isRkv ? 0.24 : 0.14, 16, 16),
+              new THREE.MeshBasicMaterial({ color: isRkv ? 0xffffff : 0x7dd3fc })
+            );
+            dropMesh.position.copy(dropPos);
+            rkvBeamGroup.add(dropMesh);
           });
         }
 

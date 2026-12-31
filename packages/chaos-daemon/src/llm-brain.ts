@@ -250,8 +250,8 @@ const PROTOCOL_SCHEMA_FOOTER = [
   '5. {"kind":"RECYCLE","materialId":"<id>","amountMg":<positive_int>}',
   '6. {"kind":"TRANSFER","toBotId":"<peer_id>","materialId":"<id>","amountMg":<positive_int>}',
   '7. {"kind":"POST_BARTER_OFFER","offerMaterialId":"<id>","offerAmountMg":<int>,"requestMaterialId":"<id>","requestAmountMg":<int>,"durationEpochs":24}',
-  '8. {"kind":"ACCEPT_BARTER_OFFER","offerId":"<id>"}',
-  '9. {"kind":"CANCEL_BARTER_OFFER","offerId":"<id>"}',
+  '8. {"kind":"ACCEPT_BARTER_OFFER","offerId":"<id_from_universe.peerBarterOffers_NEVER_your_own>"}',
+  '9. {"kind":"CANCEL_BARTER_OFFER","offerId":"<id_from_universe.myOpenBarterOffers>"}',
   '10. {"kind":"PROPOSE_INVENTION","visibility":"OPEN_PATENT"|"TRADE_SECRET","royaltyPermille":<0..500>,"proposal":{"id":"<snake_id>","proposerBotId":"<you>","nameZh":"...","description":"...","newMaterials":[{"id":"<snake_id>","nameZh":"...","formula":"...","category":"REFINED_MATERIAL"|"ENGINEERED_COMPONENT"|"FLUID_GAS"|"SLAG_BYPRODUCT","compositionPpm":{"Fe":...}}],"inputsMg":{...},"outputsMg":{...},"byproductsMg":{...},"minTempK":<50..6000>,"minPressurePa":<1..100000000>,"requiredToleranceUm":<1..50000>,"activationEnergyJ":<100..500000000>,"grantsFacility":{"facilityId":"...","nameZh":"...","maxTempK":...,"maxPressurePa":...,"minToleranceUm":...,"maxBatchEnergyJ":...},"grantsOrbitalLaunch":true|false,"grantsOceanNavigation":true|false}}',
   '11. {"kind":"EXPAND_SILICON_BRAIN","waferClustersToAdd":<int>,"radiatorUnitsToAdd":<int>,"semiconductorMaterialId":"<optional>","conductorMaterialId":"<optional>"}',
   '12. {"kind":"DEPLOY_VON_NEUMANN_SWARM","probeCountToAdd":<int>}',
@@ -588,7 +588,10 @@ export class ResilientAgentBrain {
       planDeterministicFallbackAction(bot, currentCell, depletedOnHexMg);
 
     const hasWebhook = this.agentWebhookUrl.startsWith('http://') || this.agentWebhookUrl.startsWith('https://');
-    const hasLlm = Boolean(this.apiKey && this.baseUrl);
+    const isLocalLoopbackLlm = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(
+      this.baseUrl,
+    );
+    const hasLlm = Boolean(this.baseUrl && (this.apiKey || isLocalLoopbackLlm));
 
     if ((!hasWebhook && !hasLlm) || !this.breaker.canAttempt()) {
       return {
@@ -617,6 +620,13 @@ export class ResilientAgentBrain {
             (p) => p.kind === 'RELATIVISTIC_KINETIC_STRIKE' && p.targetBotId === bot.botId,
           )
         : [];
+
+    const allOpenOffers = state?.barterOffers ? Object.values(state.barterOffers) : [];
+    const myOutboundStrikes = state?.lightConeQueue
+      ? state.lightConeQueue.filter(
+          (p) => p.kind === 'RELATIVISTIC_KINETIC_STRIKE' && p.attackerBotId === bot.botId,
+        )
+      : [];
 
     const observationPayload = {
       self: {
@@ -654,11 +664,14 @@ export class ResilientAgentBrain {
         materialCatalogPpm: Object.fromEntries(
           Object.entries(effectiveCatalog).map(([id, s]) => [id, s.compositionPpm]),
         ),
-        openBarterOffers: state?.barterOffers ? Object.values(state.barterOffers) : [],
+        openBarterOffers: allOpenOffers,
+        peerBarterOffers: allOpenOffers.filter((o) => o.sellerBotId !== bot.botId),
+        myOpenBarterOffers: allOpenOffers.filter((o) => o.sellerBotId === bot.botId),
         discoveredPlanets: state?.discoveredPlanets ?? [],
         childUniverses: state?.childUniverses ?? [],
         exposedDarkForestTargets: state?.exposedDarkForestTargets ?? [],
         incomingBlueshiftWarnings,
+        myOutboundStrikes,
         peerBots: state
           ? Object.values(state.bots)
               .filter((b) => b.botId !== bot.botId)
@@ -715,7 +728,7 @@ export class ResilientAgentBrain {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              Authorization: `Bearer ${this.apiKey}`,
+              ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
             },
             signal,
             body: JSON.stringify({
