@@ -53,8 +53,11 @@ export interface PlayerClientConfig {
   llmBaseUrl: string;
   llmApiKey: string;
   llmModel: string;
+  llmFallbackModels: string[];
   llmTemperature: number;
   llmMaxTokens: number;
+  /** Autonomous decision loop pacing in ms (default 15,000ms; configurable for free-tier RPD conservation!) */
+  turnIntervalMs: number;
   /** Path to player-editable custom system prompt (`agent-prompt.md`) */
   agentPromptFile: string;
   /** Optional external HTTP Webhook URL for custom Python / LangGraph / RAG / Multi-Agent brains */
@@ -245,6 +248,10 @@ export function loadPlayerClientConfig(envPath?: string): PlayerClientConfig {
     llmBaseUrl: env['LLM_BASE_URL']?.trim() || 'https://api.openai.com/v1',
     llmApiKey: env['LLM_API_KEY']?.trim() || '',
     llmModel: env['LLM_MODEL']?.trim() || 'deepseek-chat',
+    llmFallbackModels: (env['LLM_FALLBACK_MODELS'] ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0),
     llmTemperature: Math.min(
       2,
       Math.max(0, Number.isFinite(Number(env['LLM_TEMPERATURE'])) && env['LLM_TEMPERATURE'] ? Number(env['LLM_TEMPERATURE']) : 0.3),
@@ -252,6 +259,10 @@ export function loadPlayerClientConfig(envPath?: string): PlayerClientConfig {
     llmMaxTokens: Math.min(
       32_768,
       Math.max(128, parseIntSafe(env['LLM_MAX_TOKENS'], 2_048, warnings, 'LLM_MAX_TOKENS')),
+    ),
+    turnIntervalMs: Math.min(
+      300_000,
+      Math.max(2_000, parseIntSafe(env['CHAOS_TURN_INTERVAL_MS'], 15_000, warnings, 'CHAOS_TURN_INTERVAL_MS')),
     ),
     agentPromptFile: env['AGENT_PROMPT_FILE']?.trim() || resolve(process.cwd(), 'agent-prompt.md'),
     agentWebhookUrl: env['AGENT_WEBHOOK_URL']?.trim() || '',

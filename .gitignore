@@ -4,6 +4,8 @@ dist/**/.env
 dist/server-win64/
 my-overlord-brain/
 my-free-evo-civ2/
+my-local-gpu-civ3/
+my-reserve-guild-civ4/
 *.log
 *.zip
 observatory.html

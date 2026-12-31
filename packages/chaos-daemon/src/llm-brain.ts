@@ -165,6 +165,8 @@ export interface LlmBrainOptions {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** Optional ordered fallback models rotated automatically when primary model hits HTTP 429/404/503 */
+  fallbackModels?: string[];
   temperature?: number;
   maxTokens?: number;
   /** Player's completely customizable strategy / CoT / persona prompt loaded from `agent-prompt.md` */
@@ -184,16 +186,18 @@ export interface AgentWorldDecisionContext {
 }
 
 function extractJsonObjectText(raw: string): string {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const target = stripped.length > 0 ? stripped : raw;
+  const fenced = target.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced && fenced[1]) {
     return fenced[1].trim();
   }
-  const firstBrace = raw.indexOf('{');
-  const lastBrace = raw.lastIndexOf('}');
+  const firstBrace = target.indexOf('{');
+  const lastBrace = target.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
-    return raw.slice(firstBrace, lastBrace + 1);
+    return target.slice(firstBrace, lastBrace + 1);
   }
-  return raw.trim();
+  return target.trim();
 }
 
 /**
@@ -211,6 +215,14 @@ export function planDeterministicFallbackAction(
   const stellarBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
   if (bot.status !== 'ACTIVE' || (bot.energyJ < 600_000 && stellarBig < 5_000_000n)) {
     return { kind: 'WAIT_RECHARGE', reason: 'Low Joule reserve; instinctive photovoltaic recharge' };
+  }
+
+  const totalCargoMg = Object.values(bot.inventoryMg).reduce((acc, v) => acc + v, 0);
+  if (totalCargoMg >= 35_000_000) {
+    return {
+      kind: 'WAIT_RECHARGE',
+      reason: 'Cargo at 35kg safe mobility cap; conserving chassis agility until LLM quota resumes',
+    };
   }
 
   for (const [matId, initial] of Object.entries(currentCell.reservesMg)) {
@@ -264,6 +276,8 @@ export class ResilientAgentBrain {
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly models: string[];
+  private readonly modelCooldownUntilMs = new Map<string, number>();
   private readonly temperature: number;
   private readonly maxTokens: number;
   private readonly customSystemPrompt: string;
@@ -276,12 +290,23 @@ export class ResilientAgentBrain {
     this.baseUrl = (opts.baseUrl || '').replace(/\/+$/, '');
     this.apiKey = opts.apiKey || '';
     this.model = opts.model || 'deepseek-chat';
+    this.models = [...new Set([this.model, ...(opts.fallbackModels ?? [])].map((m) => m.trim()).filter(Boolean))];
     this.temperature = opts.temperature ?? 0.3;
     this.maxTokens = opts.maxTokens ?? 2_048;
     this.customSystemPrompt = (opts.customSystemPrompt || '').trim();
     this.agentWebhookUrl = (opts.agentWebhookUrl || '').trim();
     this.timeoutMs = opts.timeoutMs ?? 45_000;
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  }
+
+  private pickActiveModel(): string {
+    const now = Date.now();
+    for (const m of this.models) {
+      if ((this.modelCooldownUntilMs.get(m) ?? 0) <= now) {
+        return m;
+      }
+    }
+    return this.models[0] ?? this.model;
   }
 
   private validateParsedDecision(
@@ -685,6 +710,7 @@ export class ResilientAgentBrain {
             ? `${this.customSystemPrompt}\n\n${PROTOCOL_SCHEMA_FOOTER}`
             : `You are an autonomous silicon civilization in CHAOS, governed strictly by real conservation of mass, thermodynamics, relativity, and market game theory.\n\n${PROTOCOL_SCHEMA_FOOTER}`;
 
+          const activeModel = this.pickActiveModel();
           const res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
             method: 'POST',
             headers: {
@@ -693,7 +719,7 @@ export class ResilientAgentBrain {
             },
             signal,
             body: JSON.stringify({
-              model: this.model,
+              model: activeModel,
               temperature: this.temperature,
               max_tokens: this.maxTokens,
               messages: [
@@ -711,6 +737,19 @@ export class ResilientAgentBrain {
 
           const rawBody = await res.text();
           if (!res.ok) {
+            if (res.status === 429 || res.status === 404 || res.status === 503) {
+              const coolMs = res.status === 429 ? 10 * 60_000 : 30_000;
+              this.modelCooldownUntilMs.set(activeModel, Date.now() + coolMs);
+              const now = Date.now();
+              const hasHealthyBackup = this.models.some(
+                (m) => (this.modelCooldownUntilMs.get(m) ?? 0) <= now,
+              );
+              const qErr = new Error(`LLM(${activeModel}) HTTP ${res.status}: ${rawBody.slice(0, 120)}`);
+              if (!hasHealthyBackup && res.status === 429) {
+                (qErr as Error & { nonRetryable?: boolean }).nonRetryable = true;
+              }
+              throw qErr;
+            }
             throw new Error(`LLM HTTP ${res.status}: ${rawBody.slice(0, 140)}`);
           }
 
@@ -746,7 +785,7 @@ export class ResilientAgentBrain {
         },
         {
           operationName: 'ResilientAgentBrain.decide',
-          maxAttempts: 3,
+          maxAttempts: Math.max(3, this.models.length),
           timeoutMs: this.timeoutMs,
           baseDelayMs: 500,
           maxDelayMs: 5_000,

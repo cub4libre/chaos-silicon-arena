@@ -161,6 +161,7 @@ export async function startPlayerClientNode(opts?: {
     baseUrl: cfg.llmBaseUrl,
     apiKey: cfg.llmApiKey,
     model: cfg.llmModel,
+    fallbackModels: cfg.llmFallbackModels,
     temperature: cfg.llmTemperature,
     maxTokens: cfg.llmMaxTokens,
     customSystemPrompt,
@@ -1187,7 +1188,7 @@ export async function startPlayerClientNode(opts?: {
     } catch (tickErr) {
       console.warn('[PLAYER-TICK-WARN] Recovered from tick anomaly:', tickErr);
     }
-    await sleepMs(15_000);
+    await sleepMs(cfg.turnIntervalMs);
   }
 }
 

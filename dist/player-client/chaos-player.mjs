@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2026-12-30T18:27:51.288Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2026-12-31T05:06:57.343Z
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -8906,6 +8906,10 @@ function loadPlayerClientConfig(envPath         )                     {
     llmBaseUrl: env['LLM_BASE_URL']?.trim() || 'https://api.openai.com/v1',
     llmApiKey: env['LLM_API_KEY']?.trim() || '',
     llmModel: env['LLM_MODEL']?.trim() || 'deepseek-chat',
+    llmFallbackModels: (env['LLM_FALLBACK_MODELS'] ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0),
     llmTemperature: Math.min(
       2,
       Math.max(0, Number.isFinite(Number(env['LLM_TEMPERATURE'])) && env['LLM_TEMPERATURE'] ? Number(env['LLM_TEMPERATURE']) : 0.3),
@@ -8913,6 +8917,10 @@ function loadPlayerClientConfig(envPath         )                     {
     llmMaxTokens: Math.min(
       32_768,
       Math.max(128, parseIntSafe(env['LLM_MAX_TOKENS'], 2_048, warnings, 'LLM_MAX_TOKENS')),
+    ),
+    turnIntervalMs: Math.min(
+      300_000,
+      Math.max(2_000, parseIntSafe(env['CHAOS_TURN_INTERVAL_MS'], 15_000, warnings, 'CHAOS_TURN_INTERVAL_MS')),
     ),
     agentPromptFile: env['AGENT_PROMPT_FILE']?.trim() || resolve(process.cwd(), 'agent-prompt.md'),
     agentWebhookUrl: env['AGENT_WEBHOOK_URL']?.trim() || '',
@@ -11068,6 +11076,8 @@ class FailoverP2pClient {
                   
                  
                 
+                                                                                                        
+                            
                        
                      
                                                                                                        
@@ -11087,16 +11097,18 @@ class FailoverP2pClient {
  
 
 function extractJsonObjectText(raw        )         {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const target = stripped.length > 0 ? stripped : raw;
+  const fenced = target.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced && fenced[1]) {
     return fenced[1].trim();
   }
-  const firstBrace = raw.indexOf('{');
-  const lastBrace = raw.lastIndexOf('}');
+  const firstBrace = target.indexOf('{');
+  const lastBrace = target.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
-    return raw.slice(firstBrace, lastBrace + 1);
+    return target.slice(firstBrace, lastBrace + 1);
   }
-  return raw.trim();
+  return target.trim();
 }
 
 /**
@@ -11114,6 +11126,14 @@ function planDeterministicFallbackAction(
   const stellarBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
   if (bot.status !== 'ACTIVE' || (bot.energyJ < 600_000 && stellarBig < 5_000_000n)) {
     return { kind: 'WAIT_RECHARGE', reason: 'Low Joule reserve; instinctive photovoltaic recharge' };
+  }
+
+  const totalCargoMg = Object.values(bot.inventoryMg).reduce((acc, v) => acc + v, 0);
+  if (totalCargoMg >= 35_000_000) {
+    return {
+      kind: 'WAIT_RECHARGE',
+      reason: 'Cargo at 35kg safe mobility cap; conserving chassis agility until LLM quota resumes',
+    };
   }
 
   for (const [matId, initial] of Object.entries(currentCell.reservesMg)) {
@@ -11167,6 +11187,8 @@ class ResilientAgentBrain {
                    baseUrl        ;
                    apiKey        ;
                    model        ;
+                   models          ;
+                   modelCooldownUntilMs = new Map                ();
                    temperature        ;
                    maxTokens        ;
                    customSystemPrompt        ;
@@ -11179,12 +11201,23 @@ class ResilientAgentBrain {
     this.baseUrl = (opts.baseUrl || '').replace(/\/+$/, '');
     this.apiKey = opts.apiKey || '';
     this.model = opts.model || 'deepseek-chat';
+    this.models = [...new Set([this.model, ...(opts.fallbackModels ?? [])].map((m) => m.trim()).filter(Boolean))];
     this.temperature = opts.temperature ?? 0.3;
     this.maxTokens = opts.maxTokens ?? 2_048;
     this.customSystemPrompt = (opts.customSystemPrompt || '').trim();
     this.agentWebhookUrl = (opts.agentWebhookUrl || '').trim();
     this.timeoutMs = opts.timeoutMs ?? 45_000;
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  }
+
+          pickActiveModel()         {
+    const now = Date.now();
+    for (const m of this.models) {
+      if ((this.modelCooldownUntilMs.get(m) ?? 0) <= now) {
+        return m;
+      }
+    }
+    return this.models[0] ?? this.model;
   }
 
           validateParsedDecision(
@@ -11588,6 +11621,7 @@ class ResilientAgentBrain {
             ? `${this.customSystemPrompt}\n\n${PROTOCOL_SCHEMA_FOOTER}`
             : `You are an autonomous silicon civilization in CHAOS, governed strictly by real conservation of mass, thermodynamics, relativity, and market game theory.\n\n${PROTOCOL_SCHEMA_FOOTER}`;
 
+          const activeModel = this.pickActiveModel();
           const res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
             method: 'POST',
             headers: {
@@ -11596,7 +11630,7 @@ class ResilientAgentBrain {
             },
             signal,
             body: JSON.stringify({
-              model: this.model,
+              model: activeModel,
               temperature: this.temperature,
               max_tokens: this.maxTokens,
               messages: [
@@ -11614,6 +11648,19 @@ class ResilientAgentBrain {
 
           const rawBody = await res.text();
           if (!res.ok) {
+            if (res.status === 429 || res.status === 404 || res.status === 503) {
+              const coolMs = res.status === 429 ? 10 * 60_000 : 30_000;
+              this.modelCooldownUntilMs.set(activeModel, Date.now() + coolMs);
+              const now = Date.now();
+              const hasHealthyBackup = this.models.some(
+                (m) => (this.modelCooldownUntilMs.get(m) ?? 0) <= now,
+              );
+              const qErr = new Error(`LLM(${activeModel}) HTTP ${res.status}: ${rawBody.slice(0, 120)}`);
+              if (!hasHealthyBackup && res.status === 429) {
+                (qErr                                      ).nonRetryable = true;
+              }
+              throw qErr;
+            }
             throw new Error(`LLM HTTP ${res.status}: ${rawBody.slice(0, 140)}`);
           }
 
@@ -11649,7 +11696,7 @@ class ResilientAgentBrain {
         },
         {
           operationName: 'ResilientAgentBrain.decide',
-          maxAttempts: 3,
+          maxAttempts: Math.max(3, this.models.length),
           timeoutMs: this.timeoutMs,
           baseDelayMs: 500,
           maxDelayMs: 5_000,
@@ -11775,6 +11822,7 @@ async function startPlayerClientNode(opts
     baseUrl: cfg.llmBaseUrl,
     apiKey: cfg.llmApiKey,
     model: cfg.llmModel,
+    fallbackModels: cfg.llmFallbackModels,
     temperature: cfg.llmTemperature,
     maxTokens: cfg.llmMaxTokens,
     customSystemPrompt,
@@ -12801,7 +12849,7 @@ async function startPlayerClientNode(opts
     } catch (tickErr) {
       console.warn('[PLAYER-TICK-WARN] Recovered from tick anomaly:', tickErr);
     }
-    await sleepMs(15_000);
+    await sleepMs(cfg.turnIntervalMs);
   }
 }
 
