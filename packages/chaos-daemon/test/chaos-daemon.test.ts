@@ -2474,4 +2474,183 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     assert.equal(pioneerObs.cooledWafers, 10);
     assert.equal(spamObs.cooledWafers, 0);
   });
+
+  it('38. Issue #1 Regression: syncs >450 KB blueprint-flooded SNAPSHOT_SYNC_RES over WS & gzipped HTTP /api/snapshot + /api/wal while blocking >256 KB non-sync DoS frames', async () => {
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'issue1_b',
+      drandRandomness: 'issue1_d',
+      botCommits: ['issue1_c'],
+      vdfIterations: 50,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    let state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+    const botKey = generateBotIdentity('mega-snap-bot');
+    const landCell = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_BOT',
+      botId: botKey.botId,
+      telegramUsername: '@megasnap',
+      ed25519PublicKeyHex: botKey.publicKeyDerHex,
+      stakedNanoTon: '5000000000',
+      spawnHexId: landCell.hexId,
+      locationNonce: 'mega_n1',
+    });
+
+    // Flood 950 blueprints so snapshot JSON easily exceeds 520 KB (>> old 262,144 B cap!)
+    for (let i = 1; i <= 950; i++) {
+      state.blueprints[`flood_patent_${i}`] = {
+        id: `flood_patent_${i}`,
+        nameZh: `悬铃系列高体积耐热结构专利构件第${i}号标准工艺`,
+        description: `用于模拟主网600+专利膨胀导致快照体积突破256KB上限的端到端回归测试样本编号#${i}（严格遵守元素质量守恒定律）。`,
+        inputsMg: { kaolin_clay: 1_000_000 },
+        outputsMg: { kaolin_clay: 1_000_000 },
+        byproductsMg: {},
+        minTempK: 900,
+        minPressurePa: 101_325,
+        requiredToleranceUm: 500,
+        activationEnergyJ: 50_000,
+        inventorBotId: botKey.botId,
+        discoveredAtEpoch: 1,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+      };
+    }
+
+    const rawSnapBytes = Buffer.byteLength(JSON.stringify(state), 'utf8');
+    assert.ok(
+      rawSnapBytes > 450_000,
+      `Expected flooded snapshot > 450 KB, got ${rawSnapBytes} B`,
+    );
+
+    const dummyWal: Array<{ seq: number; prevChecksumHex: string; entryChecksumHex: string; committedAtIso: string; transition: SignedStateTransition }> = [];
+    for (let seq = 61; seq <= 120; seq++) {
+      dummyWal.push({
+        seq,
+        prevChecksumHex: '0'.repeat(64),
+        entryChecksumHex: String(seq).padStart(64, '0'),
+        committedAtIso: new Date().toISOString(),
+        transition: {
+          actorBotId: botKey.botId,
+          preStateRootHex: 'a'.repeat(64),
+          claimedPostStateRootHex: 'b'.repeat(64),
+          action: {
+            type: 'TICK_SOLAR_HARVEST',
+            botReveals: [{ botId: botKey.botId, hexId: landCell.hexId, nonce: 'mega_n1' }],
+            exposureSeconds: 600,
+          },
+          timestampMs: Date.now(),
+          signatureHex: 'c'.repeat(128),
+        },
+      });
+    }
+
+    const hub = new UnifiedRelayAndObservatoryHub({
+      port: 29891,
+      bindHost: '127.0.0.1',
+      provider: {
+        getPlanet: () => planet,
+        getState: () => state,
+        getWalEntries: (fromSeq: number) => dummyWal.filter((e) => e.seq >= fromSeq),
+        getLatestSeq: () => 120,
+        getRecentFeed: () => [],
+        getPubKeyDirectory: () => ({ [botKey.botId]: botKey.publicKeyDerHex }),
+      },
+    });
+    const boundPort = await hub.start(true);
+    let clientA: FailoverP2pClient | null = null;
+    let clientAttacker: FailoverP2pClient | null = null;
+
+    try {
+      // 1. Verify HTTP GET /api/snapshot serves gzipped >450 KB snapshot with exact WorldStateRoot!
+      const snapRes = await fetch(`http://127.0.0.1:${boundPort}/api/snapshot`, {
+        headers: { 'Accept-Encoding': 'gzip' },
+      });
+      assert.equal(snapRes.status, 200);
+      assert.equal(snapRes.headers.get('content-encoding'), 'gzip');
+      const snapJson = (await snapRes.json()) as {
+        ok: boolean;
+        snapshotSeq: number;
+        worldStateRootHex: string;
+        snapshotState: typeof state;
+      };
+      assert.equal(snapJson.ok, true);
+      assert.equal(snapJson.snapshotSeq, 120);
+      assert.equal(snapJson.worldStateRootHex, computeWorldStateRoot(state));
+      assert.equal(Object.keys(snapJson.snapshotState.blueprints).length, Object.keys(state.blueprints).length);
+
+      // 2. Verify HTTP GET /api/wal supports pagination & gap reporting!
+      const walPage = (await (
+        await fetch(`http://127.0.0.1:${boundPort}/api/wal?fromSeq=65&limit=15`)
+      ).json()) as { ok: boolean; hasGap: boolean; entries: unknown[]; latestSeq: number };
+      assert.equal(walPage.ok, true);
+      assert.equal(walPage.hasGap, false);
+      assert.equal(walPage.entries.length, 15);
+      assert.equal(walPage.latestSeq, 120);
+
+      const walGap = (await (
+        await fetch(`http://127.0.0.1:${boundPort}/api/wal?fromSeq=10&limit=15`)
+      ).json()) as { ok: boolean; hasGap: boolean; entries: unknown[] };
+      assert.equal(walGap.hasGap, true);
+      assert.equal(walGap.entries.length, 0);
+
+      // 3. Verify WebSocket SYNC_REQ (fromSeq=1, pruned gap) delivers >450 KB SNAPSHOT_SYNC_RES cleanly!
+      let receivedSnapSeq = 0;
+      let receivedBatchCount = 0;
+      let illegalOversizedUtteranceDelivered = 0;
+
+      clientA = new FailoverP2pClient({
+        botId: 'sync-receiver-1',
+        primaryWsUrl: `ws://127.0.0.1:${boundPort}/p2p`,
+        nostrRelays: [],
+      });
+      clientA.onEnvelope((env) => {
+        if (env.topic === 'SNAPSHOT_SYNC_RES') {
+          const p = env.payload as { snapshotSeq?: number };
+          receivedSnapSeq = p.snapshotSeq ?? 0;
+        } else if (env.topic === 'SYNC_RES') {
+          const p = env.payload as { entries?: unknown[] };
+          receivedBatchCount = p.entries?.length ?? 0;
+        } else if (env.topic === 'TELEGRAM_UTTERANCE') {
+          illegalOversizedUtteranceDelivered += 1;
+        }
+      });
+      await clientA.start();
+
+      clientA.broadcast('SYNC_REQ', { fromSeq: 1 });
+      await new Promise((r) => setTimeout(r, 250));
+      assert.equal(
+        receivedSnapSeq,
+        120,
+        'Client MUST receive >450 KB SNAPSHOT_SYNC_RES over WebSocket without 256 KB truncation!',
+      );
+
+      // 4. Verify WebSocket SYNC_REQ within retained WAL window (fromSeq=61 -> 60 blocks behind!) prefers <=45-entry SYNC_RES!
+      clientA.broadcast('SYNC_REQ', { fromSeq: 61 });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(
+        receivedBatchCount,
+        45,
+        'Hub MUST serve <=45-entry (<180 KB) incremental SYNC_RES when fromSeq is within retained WAL window!',
+      );
+
+      // 5. Anti-DoS Invariant: >256 KB non-sync TELEGRAM_UTTERANCE frame MUST still be dropped by Hub!
+      clientAttacker = new FailoverP2pClient({
+        botId: 'dos-attacker',
+        primaryWsUrl: `ws://127.0.0.1:${boundPort}/p2p`,
+        nostrRelays: [],
+      });
+      await clientAttacker.start();
+      clientAttacker.broadcast('TELEGRAM_UTTERANCE', { junk: 'X'.repeat(320_000) });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(
+        illegalOversizedUtteranceDelivered,
+        0,
+        'Hub MUST block >256 KB non-sync gossip broadcasts!',
+      );
+    } finally {
+      if (clientAttacker) await clientAttacker.close();
+      if (clientA) await clientA.close();
+      await hub.close();
+    }
+  });
 });

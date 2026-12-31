@@ -405,6 +405,18 @@ export class DecentralizedArchonCouncil {
     return [...urls];
   }
 
+  getMaxObservedPeerSeq(nowMs = Date.now()): number {
+    this.pruneExpiredPeers(nowMs);
+    let maxSeq = 0;
+    for (const { hb } of this.livePeers.values()) {
+      if (hb.botId === this.selfBotId) continue;
+      if (typeof hb.seq === 'number' && hb.seq > maxSeq) {
+        maxSeq = hb.seq;
+      }
+    }
+    return maxSeq;
+  }
+
   /**
    * Computes quorum/majority trusted `(seq, worldStateRootHex)` across live peer heartbeats
    * to defend newly joining players against fake snapshot poisoning (Risk #1 defense!).

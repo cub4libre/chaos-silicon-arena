@@ -60,7 +60,8 @@ export function validateGossipEnvelope(rawObj: unknown): P2pGossipEnvelope | nul
 
 type MessageHandler = (envelope: P2pGossipEnvelope) => void | Promise<void>;
 
-const MAX_SOCKET_BUFFER_BYTES = 262_144; // 256 KB hard anti-OOM frame cap
+const MAX_GOSSIP_BUFFER_BYTES = 262_144; // 256 KB cap for normal gossip messages
+const MAX_SYNC_BUFFER_BYTES = 16 * 1024 * 1024; // 16 MB cap for SNAPSHOT_SYNC_RES / SYNC_RES
 
 /**
  * Production-Hardened Serverless TCP Peer-to-Peer Gossip Node:
@@ -144,8 +145,15 @@ export class TcpP2pPeer {
     let buffer = '';
     socket.on('data', (chunk: string) => {
       buffer += chunk;
-      if (Buffer.byteLength(buffer, 'utf8') > MAX_SOCKET_BUFFER_BYTES) {
-        // Malicious unbounded stream without newline -> drop socket immediately to protect RAM
+      const bufBytes = Buffer.byteLength(buffer, 'utf8');
+      const allowedBuf =
+        bufBytes > MAX_GOSSIP_BUFFER_BYTES &&
+        (buffer.slice(0, 360).includes('"SNAPSHOT_SYNC_RES"') ||
+          buffer.slice(0, 360).includes('"SYNC_RES"'))
+          ? MAX_SYNC_BUFFER_BYTES
+          : MAX_GOSSIP_BUFFER_BYTES;
+      if (bufBytes > allowedBuf) {
+        // Malicious unbounded stream without valid sync topic -> drop socket immediately to protect RAM
         buffer = '';
         socket.destroy();
         this.sockets.delete(socket);
@@ -171,11 +179,25 @@ export class TcpP2pPeer {
   }
 
   private handleIncomingLine(line: string): void {
-    const parsed = safeJsonParse(line, MAX_SOCKET_BUFFER_BYTES);
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    const maxLineBytes =
+      lineBytes > MAX_GOSSIP_BUFFER_BYTES &&
+      (line.slice(0, 360).includes('"SNAPSHOT_SYNC_RES"') ||
+        line.slice(0, 360).includes('"SYNC_RES"'))
+        ? MAX_SYNC_BUFFER_BYTES
+        : MAX_GOSSIP_BUFFER_BYTES;
+    const parsed = safeJsonParse(line, maxLineBytes);
     if (!parsed.ok) return;
 
     const env = validateGossipEnvelope(parsed.value);
     if (!env) return;
+    if (
+      lineBytes > MAX_GOSSIP_BUFFER_BYTES &&
+      env.topic !== 'SNAPSHOT_SYNC_RES' &&
+      env.topic !== 'SYNC_RES'
+    ) {
+      return;
+    }
 
     if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
       return;

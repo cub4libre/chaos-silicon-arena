@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { gzipSync } from 'node:zlib';
 import {
   computeLandauerBrainLimits,
   computeWorldStateRoot,
@@ -18,7 +19,16 @@ import type { P2pGossipEnvelope, P2pTopic } from './tcp-p2p-mesh.ts';
 import type { WalEntry } from './wal-store.ts';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const MAX_WS_PAYLOAD_BYTES = 262_144; // 256 KB hard anti-OOM frame ceiling
+const MAX_WS_GOSSIP_BYTES = 262_144; // 256 KB anti-DoS cap for regular P2P broadcasts
+const MAX_WS_SYNC_BYTES = 16 * 1024 * 1024; // 16 MB ceiling exclusively for SNAPSHOT_SYNC_RES / SYNC_RES
+
+function hasSyncTopicPrefix(bufOrStr: Buffer | string): boolean {
+  const head =
+    typeof bufOrStr === 'string'
+      ? bufOrStr.slice(0, 360)
+      : bufOrStr.subarray(0, Math.min(360, bufOrStr.length)).toString('utf8');
+  return head.includes('"SNAPSHOT_SYNC_RES"') || head.includes('"SYNC_RES"');
+}
 
 function encodeWsTextFrame(text: string): Buffer {
   const payload = Buffer.from(text, 'utf8');
@@ -729,6 +739,101 @@ export class UnifiedRelayAndObservatoryHub {
       return;
     }
 
+    if (url === '/api/snapshot') {
+      const state = this.provider.getState();
+      if (!state) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Genesis bootstrapping in progress' }));
+        return;
+      }
+      const latestSeq = this.provider.getLatestSeq();
+      const worldStateRootHex = computeWorldStateRoot(state);
+      const pubKeyDirectory = this.provider.getPubKeyDirectory
+        ? this.provider.getPubKeyDirectory()
+        : {};
+      const bodyBuf = Buffer.from(
+        JSON.stringify({
+          ok: true,
+          responderBotId: 'hub-sync',
+          snapshotSeq: latestSeq,
+          lastAppliedSeq: latestSeq,
+          worldStateRootHex,
+          snapshotState: state,
+          state,
+          pubKeyDirectory,
+          deltaEntries: [],
+        }),
+        'utf8',
+      );
+      const acceptEnc = String(req.headers['accept-encoding'] ?? '');
+      if (acceptEnc.includes('gzip') && bodyBuf.length > 1_024) {
+        const gz = gzipSync(bodyBuf);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Encoding': 'gzip',
+          Vary: 'Accept-Encoding',
+        });
+        res.end(gz);
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(bodyBuf);
+      }
+      return;
+    }
+
+    if (url === '/api/wal') {
+      const state = this.provider.getState();
+      if (!state) {
+        res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Genesis bootstrapping in progress' }));
+        return;
+      }
+      const rawQuery = (req.url ?? '').split('?')[1] ?? '';
+      const qParams = new URLSearchParams(rawQuery);
+      const parsedFrom = Number(qParams.get('fromSeq') ?? '1');
+      const fromSeq = Number.isFinite(parsedFrom) ? Math.max(1, Math.floor(parsedFrom)) : 1;
+      const parsedLimit = Number(qParams.get('limit') ?? '100');
+      const limit = Number.isFinite(parsedLimit)
+        ? Math.max(1, Math.min(250, Math.floor(parsedLimit)))
+        : 100;
+
+      const latestSeq = this.provider.getLatestSeq();
+      const allRetained = this.provider.getWalEntries(1);
+      const earliestAvailableSeq =
+        allRetained.length > 0 ? allRetained[0]!.seq : latestSeq + 1;
+      const matching = this.provider.getWalEntries(fromSeq);
+      const hasGap =
+        fromSeq <= latestSeq && (matching.length === 0 || matching[0]!.seq > fromSeq);
+      const slice = hasGap ? [] : matching.slice(0, limit);
+
+      const bodyBuf = Buffer.from(
+        JSON.stringify({
+          ok: true,
+          fromSeq,
+          limit,
+          latestSeq,
+          earliestAvailableSeq,
+          hasGap,
+          entries: slice,
+        }),
+        'utf8',
+      );
+      const acceptEnc = String(req.headers['accept-encoding'] ?? '');
+      if (acceptEnc.includes('gzip') && bodyBuf.length > 1_024) {
+        const gz = gzipSync(bodyBuf);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Encoding': 'gzip',
+          Vary: 'Accept-Encoding',
+        });
+        res.end(gz);
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(bodyBuf);
+      }
+      return;
+    }
+
     if (url === '/' || url === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(renderLiveObservatoryPage());
@@ -782,7 +887,7 @@ export class UnifiedRelayAndObservatoryHub {
       conn.lastSeenMs = Date.now();
       conn.alive = true;
       conn.buffer = Buffer.concat([conn.buffer, chunk]);
-      if (conn.buffer.length > MAX_WS_PAYLOAD_BYTES + 64) {
+      if (conn.buffer.length > MAX_WS_SYNC_BYTES + 128) {
         try {
           const codeBuf = Buffer.alloc(2);
           codeBuf.writeUInt16BE(1009, 0); // 1009 Message Too Big
@@ -824,7 +929,7 @@ export class UnifiedRelayAndObservatoryHub {
       } else if (payloadLen === 127) {
         if (conn.buffer.length < 10) return;
         const bigLen = conn.buffer.readBigUInt64BE(2);
-        if (bigLen > BigInt(MAX_WS_PAYLOAD_BYTES)) {
+        if (bigLen > BigInt(MAX_WS_SYNC_BYTES)) {
           conn.socket.destroy();
           this.clients.delete(conn.id);
           return;
@@ -833,13 +938,46 @@ export class UnifiedRelayAndObservatoryHub {
         offset = 10;
       }
 
-      if (payloadLen > MAX_WS_PAYLOAD_BYTES) {
+      if (payloadLen > MAX_WS_SYNC_BYTES) {
         conn.socket.destroy();
         this.clients.delete(conn.id);
         return;
       }
 
       const maskLen = masked ? 4 : 0;
+      // Early prefix inspection for frames > 256 KB: block non-sync mega-frames BEFORE buffering 16 MB!
+      if (payloadLen > MAX_WS_GOSSIP_BYTES) {
+        if (opcode !== 0x1) {
+          conn.socket.destroy();
+          this.clients.delete(conn.id);
+          return;
+        }
+        const peekLen = Math.min(payloadLen, 360);
+        if (conn.buffer.length >= offset + maskLen + peekLen) {
+          const peekBuf = Buffer.from(
+            conn.buffer.subarray(offset + maskLen, offset + maskLen + peekLen),
+          );
+          if (masked) {
+            const mask = conn.buffer.subarray(offset, offset + 4);
+            for (let i = 0; i < peekBuf.length; i++) {
+              peekBuf[i] = peekBuf[i]! ^ mask[i & 3]!;
+            }
+          }
+          if (!hasSyncTopicPrefix(peekBuf)) {
+            try {
+              const codeBuf = Buffer.alloc(2);
+              codeBuf.writeUInt16BE(1009, 0);
+              conn.socket.write(encodeWsControlFrame(0x8, codeBuf));
+            } catch {
+              // ignore
+            }
+            conn.socket.destroy();
+            this.clients.delete(conn.id);
+            return;
+          }
+        }
+      }
+
       const totalFrameLen = offset + maskLen + payloadLen;
       if (conn.buffer.length < totalFrameLen) {
         return; // Wait for rest of frame
@@ -884,32 +1022,50 @@ export class UnifiedRelayAndObservatoryHub {
   }
 
   private processIncomingText(conn: WsClientConn, rawText: string): void {
-    const parsed = safeJsonParse(rawText, MAX_WS_PAYLOAD_BYTES);
+    const rawByteLen = Buffer.byteLength(rawText, 'utf8');
+    const maxAllowed =
+      rawByteLen > MAX_WS_GOSSIP_BYTES && hasSyncTopicPrefix(rawText)
+        ? MAX_WS_SYNC_BYTES
+        : MAX_WS_GOSSIP_BYTES;
+    const parsed = safeJsonParse(rawText, maxAllowed);
     if (!parsed.ok) return;
 
     const env = validateGossipEnvelope(parsed.value);
     if (!env) return;
+    if (
+      rawByteLen > MAX_WS_GOSSIP_BYTES &&
+      env.topic !== 'SNAPSHOT_SYNC_RES' &&
+      env.topic !== 'SYNC_RES'
+    ) {
+      conn.socket.destroy();
+      this.clients.delete(conn.id);
+      return;
+    }
 
     // Handle direct Catch-Up Sync Request when this Hub is at or ahead of the requested sequence.
     // If `fromSeq > latestSeq + 1`, this Hub itself is lagging behind the requester — let `SYNC_REQ`
     // fall through so connected ahead-of-hub peers can answer AND our Hub runner can catch up!
     if (env.topic === 'SYNC_REQ') {
-      const reqPayload = env.payload as { fromSeq?: number } | undefined;
+      const reqPayload = env.payload as { fromSeq?: number; forceSnapshot?: boolean } | undefined;
       const fromSeq =
         typeof reqPayload?.fromSeq === 'number' && Number.isInteger(reqPayload.fromSeq)
           ? Math.max(1, reqPayload.fromSeq)
           : 1;
+      const forceSnapshot = reqPayload?.forceSnapshot === true;
       const latestSeq = this.provider.getLatestSeq();
       if (fromSeq <= latestSeq + 1) {
         const currentState = this.provider.getState();
         const entries = this.provider.getWalEntries(fromSeq);
+        const hasContiguousWal = entries.length > 0 && entries[0]!.seq <= fromSeq;
 
-        // If requester is joining mid-game behind pruned WAL window or >50 transitions behind, send full atomic snapshot!
+        // Prefer byte-bounded incremental SYNC_RES (<180 KB, <=45 entries) whenever in-memory WAL covers `fromSeq`
+        // (up to 1,500 blocks behind) — this even allows legacy 256KB-capped clients to stream-catch-up seamlessly!
+        // Fall back to full atomic SNAPSHOT_SYNC_RES only when `fromSeq` is pruned from WAL, >1500 behind, or forced.
         if (
           latestSeq > 0 &&
           currentState !== null &&
           fromSeq <= latestSeq &&
-          (entries.length === 0 || entries[0]!.seq > fromSeq || latestSeq - fromSeq >= 50)
+          (forceSnapshot || !hasContiguousWal || latestSeq - fromSeq > 1_500)
         ) {
           this.sendDirectToConn(conn, {
             envelopeId: `snap_sync_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
@@ -928,11 +1084,23 @@ export class UnifiedRelayAndObservatoryHub {
           return;
         }
 
+        const boundedBatch: WalEntry[] = [];
+        let approxBytes = 256;
+        for (const item of entries) {
+          if (boundedBatch.length >= 45) break;
+          const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 2;
+          if (boundedBatch.length > 0 && approxBytes + itemBytes > 180_000) {
+            break;
+          }
+          boundedBatch.push(item);
+          approxBytes += itemBytes;
+        }
+
         this.sendDirectToConn(conn, {
           envelopeId: `sync_res_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
           senderBotId: 'hub-sync',
           topic: 'SYNC_RES',
-          payload: { entries: entries.slice(0, 250), latestSeq },
+          payload: { entries: boundedBatch, latestSeq },
           timestampMs: Date.now(),
         });
         return;

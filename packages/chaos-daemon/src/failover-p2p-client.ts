@@ -393,7 +393,11 @@ export class FailoverP2pClient {
         nws.addEventListener('message', (ev) => {
           const text = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
           // Supports both NIP-01 `["EVENT", subId, { content }]` relays AND pure WS mock relays!
-          const parsed = safeJsonParse(text, 262_144);
+          const maxNostrBytes =
+            text.length > 262_144 && text.slice(0, 640).includes('SYNC_RES')
+              ? 16 * 1024 * 1024
+              : 262_144;
+          const parsed = safeJsonParse(text, maxNostrBytes);
           if (!parsed.ok) return;
 
           if (Array.isArray(parsed.value) && parsed.value[0] === 'EVENT' && isRecord(parsed.value[2])) {
@@ -445,10 +449,24 @@ export class FailoverP2pClient {
   }
 
   private handleRawEnvelopeJson(rawText: string): void {
-    const parsed = safeJsonParse(rawText, 262_144);
+    const rawBytes = Buffer.byteLength(rawText, 'utf8');
+    const maxEnvelopeBytes =
+      rawBytes > 262_144 &&
+      (rawText.slice(0, 360).includes('"SNAPSHOT_SYNC_RES"') ||
+        rawText.slice(0, 360).includes('"SYNC_RES"'))
+        ? 16 * 1024 * 1024
+        : 262_144;
+    const parsed = safeJsonParse(rawText, maxEnvelopeBytes);
     if (!parsed.ok) return;
     const env = validateGossipEnvelope(parsed.value);
     if (!env) return;
+    if (
+      rawBytes > 262_144 &&
+      env.topic !== 'SNAPSHOT_SYNC_RES' &&
+      env.topic !== 'SYNC_RES'
+    ) {
+      return;
+    }
 
     if (
       env.topic !== 'SYNC_RES' &&

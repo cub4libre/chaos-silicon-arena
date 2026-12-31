@@ -418,8 +418,15 @@ export async function startPlayerClientNode(opts?: {
       if (!isDirectHubCatchUpReq && !council.isSelfDutyArchon(currentRoot)) return;
       const retained = ledger.getWalEntries(1);
       const earliestInMemory = retained.length > 0 ? retained[0]!.seq : currentSeq + 1;
+      const forceSnapshot = env.payload['forceSnapshot'] === true;
 
-      if (currentSeq > 0 && (fromSeq < earliestInMemory || currentSeq - fromSeq >= 50)) {
+      if (
+        currentSeq > 0 &&
+        (forceSnapshot ||
+          fromSeq < earliestInMemory ||
+          (isDirectHubCatchUpReq && currentSeq - fromSeq >= 50) ||
+          currentSeq - fromSeq > 1_500)
+      ) {
         const snapPayload: PeerSnapshotSyncPayload = {
           responderBotId: cfg.botId,
           snapshotSeq: currentSeq,
@@ -430,8 +437,17 @@ export async function startPlayerClientNode(opts?: {
         };
         p2p.broadcast('SNAPSHOT_SYNC_RES', snapPayload);
       } else if (currentSeq >= fromSeq) {
-        const entries = ledger.getWalEntries(fromSeq).slice(0, 200);
-        p2p.broadcast('SYNC_RES', { entries, latestSeq: currentSeq });
+        const allMatching = ledger.getWalEntries(fromSeq);
+        const boundedEntries: WalEntry[] = [];
+        let approxBytes = 256;
+        for (const item of allMatching) {
+          if (boundedEntries.length >= 45) break;
+          const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 2;
+          if (boundedEntries.length > 0 && approxBytes + itemBytes > 180_000) break;
+          boundedEntries.push(item);
+          approxBytes += itemBytes;
+        }
+        p2p.broadcast('SYNC_RES', { entries: boundedEntries, latestSeq: currentSeq });
       }
       return;
     }
@@ -686,6 +702,147 @@ export async function startPlayerClientNode(opts?: {
     council.recordHeartbeat(hb);
     broadcastAll('PEER_HEARTBEAT', hb);
   };
+  const deriveHttpOriginFromWsUrl = (wsUrl: string): string | null => {
+    try {
+      const parsed = new URL(wsUrl);
+      if (parsed.protocol === 'ws:') return `http://${parsed.host}`;
+      if (parsed.protocol === 'wss:') return `https://${parsed.host}`;
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const tryHttpCatchUpSync = async (): Promise<boolean> => {
+    const origins = new Set<string>();
+    for (const u of [cfg.primaryHubWsUrl, ...council.getDiscoveredHubUrls()]) {
+      const orig = deriveHttpOriginFromWsUrl(u);
+      if (orig) origins.add(orig);
+    }
+
+    for (const origin of origins) {
+      try {
+        // 1. If we already have a non-zero local ledger, try fast paginated /api/wal first!
+        if (ledger.getSeq() > 0) {
+          let pages = 0;
+          let caughtUpViaWal = false;
+          while (pages < 40) {
+            pages += 1;
+            const walResp = await fetch(
+              `${origin}/api/wal?fromSeq=${ledger.getSeq() + 1}&limit=100`,
+              { signal: AbortSignal.timeout(4_500) },
+            );
+            if (!walResp.ok) break;
+            const walJson = (await walResp.json()) as {
+              ok?: boolean;
+              latestSeq?: number;
+              hasGap?: boolean;
+              entries?: WalEntry[];
+            };
+            if (!walJson?.ok || walJson.hasGap) break;
+            const entries = Array.isArray(walJson.entries) ? walJson.entries : [];
+            if (entries.length > 0) {
+              const applied = await ledger.ingestSyncEntries(entries);
+              if (applied === 0 && ledger.getSeq() < (walJson.latestSeq ?? 0)) break;
+            }
+            if (ledger.getSeq() >= (walJson.latestSeq ?? 0)) {
+              caughtUpViaWal = true;
+              break;
+            }
+            if (entries.length === 0) break;
+          }
+          if (caughtUpViaWal) {
+            initialSyncCompleted = true;
+            return true;
+          }
+        }
+
+        // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly in ~50KB gzip!)
+        const snapResp = await fetch(`${origin}/api/snapshot`, {
+          signal: AbortSignal.timeout(6_000),
+        });
+        if (!snapResp.ok) continue;
+        const snapJson = (await snapResp.json()) as {
+          ok?: boolean;
+          snapshotSeq?: number;
+          worldStateRootHex?: string;
+          snapshotState?: WorldState;
+          pubKeyDirectory?: Record<string, string>;
+          deltaEntries?: WalEntry[];
+        };
+        if (!snapJson?.ok || typeof snapJson.snapshotSeq !== 'number') continue;
+        if (snapJson.snapshotSeq === 0 && ledger.getSeq() === 0) {
+          initialSyncCompleted = true;
+          return true;
+        }
+        if (
+          snapJson.snapshotSeq <= ledger.getSeq() ||
+          !isRecord(snapJson.snapshotState) ||
+          snapJson.snapshotState.genesisSeedHex !== planet.genesisSeedHex
+        ) {
+          continue;
+        }
+        const computedRoot = computeWorldStateRoot(snapJson.snapshotState);
+        if (computedRoot !== snapJson.worldStateRootHex) continue;
+
+        // Anti-Poisoning: preserve immutable registered Ed25519 keys & honor quorum/beacon anchor
+        const existingBots = ledger.getState().bots;
+        let keyMismatch = false;
+        for (const [bId, bExisting] of Object.entries(existingBots)) {
+          const bSnap = snapJson.snapshotState.bots?.[bId];
+          if (!bSnap || bSnap.ed25519PublicKeyHex !== bExisting.ed25519PublicKeyHex) {
+            keyMismatch = true;
+            break;
+          }
+        }
+        if (keyMismatch) continue;
+
+        const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
+        const trustedAnchor =
+          quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
+            ? quorum
+            : trustedBeaconAnchor;
+        if (trustedAnchor) {
+          if (snapJson.snapshotSeq < trustedAnchor.seq) continue;
+          if (
+            snapJson.snapshotSeq === trustedAnchor.seq &&
+            computedRoot !== trustedAnchor.worldStateRootHex
+          ) {
+            continue;
+          }
+        }
+
+        await ledger.adoptVerifiedSnapshot({
+          snapshotSeq: snapJson.snapshotSeq,
+          snapshotState: snapJson.snapshotState,
+          pubKeyDirectory: snapJson.pubKeyDirectory ?? {},
+          deltaEntries: Array.isArray(snapJson.deltaEntries) ? snapJson.deltaEntries : [],
+        });
+        initialSyncCompleted = true;
+
+        // Pull any trailing WAL blocks committed during snapshot download
+        const tailResp = await fetch(
+          `${origin}/api/wal?fromSeq=${ledger.getSeq() + 1}&limit=150`,
+          { signal: AbortSignal.timeout(3_500) },
+        ).catch(() => null);
+        if (tailResp?.ok) {
+          const tailJson = (await tailResp.json()) as {
+            ok?: boolean;
+            hasGap?: boolean;
+            entries?: WalEntry[];
+          };
+          if (tailJson?.ok && !tailJson.hasGap && Array.isArray(tailJson.entries) && tailJson.entries.length > 0) {
+            await ledger.ingestSyncEntries(tailJson.entries);
+          }
+        }
+        return true;
+      } catch {
+        // Try next candidate hub origin
+      }
+    }
+    return false;
+  };
+
   sendSelfHeartbeat();
   p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
 
@@ -696,13 +853,19 @@ export async function startPlayerClientNode(opts?: {
     ed25519PublicKeyHex: identity.publicKeyDerHex,
   });
 
-  // Initial Catch-Up Synchronization & Onboarding Barrier (waits up to 3.5s before landing!)
+  // Initial Catch-Up Synchronization & Onboarding Barrier (WS first, with automatic HTTP gzip /api/snapshot fallback!)
   for (
     let wait = 0;
     wait < 14 && (!initialSyncCompleted || (!cfg.telegramOfflineFallback && !onboardWhitelisted));
     wait++
   ) {
+    if (wait === 8 && !initialSyncCompleted) {
+      await tryHttpCatchUpSync();
+    }
     await sleepMs(250);
+  }
+  if (!initialSyncCompleted) {
+    await tryHttpCatchUpSync();
   }
   // Ensure any async adoptVerifiedSnapshot / ingestSyncEntries microtask settles cleanly
   await ledger.ingestSyncEntries([]);
@@ -1163,9 +1326,21 @@ export async function startPlayerClientNode(opts?: {
     };
   };
 
+  const isRemoteChainAheadOfEmptyLocal = (): boolean => {
+    if (ledger.getSeq() > 0) return false;
+    const maxKnownRemoteSeq = Math.max(
+      trustedBeaconAnchor?.seq ?? 0,
+      council.getMaxObservedPeerSeq(),
+    );
+    return maxKnownRemoteSeq > 0;
+  };
+
   if (opts?.singleTickTest) {
     try {
-      if (!ledger.getState().bots[cfg.botId]) {
+      if (!initialSyncCompleted && isRemoteChainAheadOfEmptyLocal()) {
+        await tryHttpCatchUpSync();
+      }
+      if (!ledger.getState().bots[cfg.botId] && !isRemoteChainAheadOfEmptyLocal()) {
         await ledger.commitLocalAction(identity, buildRegisterAction());
         savePrivateLocation(cfg.stateDataDir, myLoc);
       }
@@ -1179,8 +1354,14 @@ export async function startPlayerClientNode(opts?: {
   }
 
   if (!ledger.getState().bots[cfg.botId]) {
-    await ledger.commitLocalAction(identity, buildRegisterAction());
-    savePrivateLocation(cfg.stateDataDir, myLoc);
+    if (isRemoteChainAheadOfEmptyLocal() && !initialSyncCompleted) {
+      console.warn(
+        `[SYNC-WAIT] Remote network is ahead of local seq=0; deferring REGISTER_BOT until catch-up completes...`,
+      );
+    } else {
+      await ledger.commitLocalAction(identity, buildRegisterAction());
+      savePrivateLocation(cfg.stateDataDir, myLoc);
+    }
   }
 
   console.log(`[PLAYER  ] Peer-Symmetric Full-Cosmos Autonomous Loop active. Press Ctrl+C to stop.`);
@@ -1190,6 +1371,18 @@ export async function startPlayerClientNode(opts?: {
   while (true) {
     try {
       sendSelfHeartbeat();
+      const maxPeerSeqNow = Math.max(
+        trustedBeaconAnchor?.seq ?? 0,
+        council.getMaxObservedPeerSeq(),
+      );
+      if (maxPeerSeqNow > ledger.getSeq() + 3) {
+        p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
+        await tryHttpCatchUpSync();
+      }
+      if (!ledger.getState().bots[cfg.botId] && !isRemoteChainAheadOfEmptyLocal()) {
+        await ledger.commitLocalAction(identity, buildRegisterAction());
+        savePrivateLocation(cfg.stateDataDir, myLoc);
+      }
       const rootNow = ledger.getWorldStateRoot();
       const amIDutyArchon = council.isSelfDutyArchon(rootNow);
 
