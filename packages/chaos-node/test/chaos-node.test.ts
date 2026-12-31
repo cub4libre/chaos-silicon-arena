@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   applyWorldAction,
   computeWorldStateRoot,
   createInitialWorldState,
   forgeGenesisSeed,
   generatePlanet,
   mineEpochAdvancePowTicket,
+  mineRegistrationPowTicket,
 } from '../../chaos-core/src/index.ts';
 import {
   BlindPhysicsJurySession,
@@ -695,5 +697,156 @@ describe('CHAOS Node — Phase 2 Distributed Consensus, Blind Jury & 4D Anti-Che
     });
     assert.equal(sealedVerdict.fraudProven, false);
     assert.ok(sealedVerdict.expectedPostStateRootHex);
+  });
+
+  it('Epoch >= 140 EigenTrust PoPW Juror Quorum rejects 950K campfire Sybil self-juries while accepting qualified industrial jurors', () => {
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'popw_jury_b',
+      drandRandomness: 'popw_jury_d',
+      botCommits: ['popw_jury_c'],
+      vdfIterations: 40,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    let state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+    const landHex = planet.cells.find((c) => !c.isOcean)!.hexId;
+
+    const proposer = generateBotIdentity('sybil_boss');
+    const sybil1 = generateBotIdentity('campfire_sybil_1');
+    const sybil2 = generateBotIdentity('campfire_sybil_2');
+    const ind1 = generateBotIdentity('ind_guild_1');
+    const ind2 = generateBotIdentity('ind_guild_2');
+
+    for (const id of [proposer, sybil1, sybil2, ind1, ind2]) {
+      const regPow = mineRegistrationPowTicket({
+        genesisSeedHex: seed.genesisSeedHex,
+        botId: id.botId,
+        ed25519PublicKeyHex: id.publicKeyDerHex,
+        difficultyBits: 12,
+      });
+      state = applyWorldAction(state, planet, {
+        type: 'REGISTER_BOT',
+        botId: id.botId,
+        telegramUsername: `@${id.botId}`,
+        ed25519PublicKeyHex: id.publicKeyDerHex,
+        stakedNanoTon: '1000000000',
+        spawnHexId: landHex,
+        locationNonce: `n_${id.botId}`,
+        powNonce: regPow.powNonce,
+        powDifficultyBits: regPow.difficultyBits,
+      });
+    }
+
+    // Upgrade ind1 & ind2 into genuine >= 1400 K industrial civilizations
+    state.bots[ind1.botId]!.facilities['forced_air_charcoal_kiln'] = {
+      facilityId: 'forced_air_charcoal_kiln',
+      nameZh: '木炭鼓风耐火陶窑',
+      maxTempK: 1_480,
+      maxPressurePa: 150_000,
+      minToleranceUm: 500,
+      maxBatchEnergyJ: 25_000_000,
+    };
+    state.bots[ind2.botId]!.waferComputeNodes = 4;
+    state.epoch = FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH;
+
+    const validBp = {
+      id: 'popw_tested_bronze_casting',
+      nameZh: '青铜精密熔铸术',
+      description: '以精炼紫铜与纯锡熔铸高强青铜构件',
+      inputsMg: { copper_ingot: 880_000, tin_ingot: 120_000 },
+      outputsMg: { bronze_alloy: 1_000_000 },
+      byproductsMg: {},
+      minTempK: 1_360,
+      minPressurePa: 101_325,
+      requiredToleranceUm: 500,
+      activationEnergyJ: 1_500_000,
+      inventorBotId: proposer.botId,
+      discoveredAtEpoch: FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
+      visibility: 'OPEN_PATENT' as const,
+      royaltyPermille: 50,
+    };
+
+    const makeCert = (juror: ReturnType<typeof generateBotIdentity>) => {
+      const saltHex = 'abcdef123456';
+      const commitHashHex = computeJuryVoteCommitHash({
+        proposalId: validBp.id,
+        jurorBotId: juror.botId,
+        approve: true,
+        assessedMinTempK: 1_360,
+        saltHex,
+      });
+      const signatureHex = signCanonicalPayload(
+        {
+          domain: 'CHAOS_JURY_COMMIT_V1',
+          proposalId: validBp.id,
+          jurorBotId: juror.botId,
+          commitHashHex,
+        },
+        juror.privateKeyDerHex,
+      );
+      return {
+        jurorBotId: juror.botId,
+        approve: true,
+        assessedMinTempK: 1_360,
+        saltHex,
+        commitHashHex,
+        signatureHex,
+      };
+    };
+
+    const preRoot = computeWorldStateRoot(state);
+    const postRoot = computeWorldStateRoot(
+      applyWorldAction(state, planet, {
+        type: 'REGISTER_JURY_BLUEPRINT',
+        blueprint: validBp,
+      }),
+    );
+
+    // 1. Campfire-only 950K Sybil bots signing for their boss MUST be rejected!
+    const sybilAction = {
+      type: 'REGISTER_JURY_BLUEPRINT' as const,
+      blueprint: validBp,
+      juryCertifications: [makeCert(sybil1), makeCert(sybil2)],
+    };
+    const sybilUnsigned = {
+      actorBotId: proposer.botId,
+      preStateRootHex: preRoot,
+      action: sybilAction,
+      claimedPostStateRootHex: postRoot,
+    };
+    const sybilVerdict = verifySingleStepFraudProof({
+      preState: state,
+      planet,
+      signedTransition: {
+        ...sybilUnsigned,
+        signatureHex: signCanonicalPayload(sybilUnsigned, proposer.privateKeyDerHex),
+      },
+      actorPublicKeyDerHex: proposer.publicKeyDerHex,
+    });
+    assert.equal(sybilVerdict.fraudProven, true);
+    assert.match(sybilVerdict.reason ?? '', /EigenTrust PoPW juror qualification failed/);
+
+    // 2. Qualified >= 1400K / wafer-brain industrial peers signing MUST be accepted!
+    const indAction = {
+      type: 'REGISTER_JURY_BLUEPRINT' as const,
+      blueprint: validBp,
+      juryCertifications: [makeCert(ind1), makeCert(ind2)],
+    };
+    const indUnsigned = {
+      actorBotId: proposer.botId,
+      preStateRootHex: preRoot,
+      action: indAction,
+      claimedPostStateRootHex: postRoot,
+    };
+    const indVerdict = verifySingleStepFraudProof({
+      preState: state,
+      planet,
+      signedTransition: {
+        ...indUnsigned,
+        signatureHex: signCanonicalPayload(indUnsigned, proposer.privateKeyDerHex),
+      },
+      actorPublicKeyDerHex: proposer.publicKeyDerHex,
+    });
+    assert.equal(indVerdict.fraudProven, false);
+    assert.equal(indVerdict.expectedPostStateRootHex, postRoot);
   });
 });

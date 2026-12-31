@@ -1,9 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
+  computeFirstPrinciplesBatchEnergyJ,
   computeWorldStateRoot,
   forgeGenesisSeed,
   generatePlanet,
+  getEffectiveMaterialCatalog,
   mineEpochAdvancePowTicket,
   mineRegistrationPowTicket,
   resolveBotCelestialBody,
@@ -775,6 +778,7 @@ export async function startPlayerClientNode(opts?: {
   };
 
   const tryHttpCatchUpSync = async (): Promise<boolean> => {
+    const primaryOrigin = deriveHttpOriginFromWsUrl(cfg.primaryHubWsUrl);
     const origins = new Set<string>();
     for (const u of [cfg.primaryHubWsUrl, ...council.getDiscoveredHubUrls()]) {
       const orig = deriveHttpOriginFromWsUrl(u);
@@ -787,13 +791,16 @@ export async function startPlayerClientNode(opts?: {
         if (ledger.getSeq() > 0) {
           let pages = 0;
           let caughtUpViaWal = false;
-          let rewoundForFork = false;
+          let rewoundForFork = ledger.getUnresolvedForkCount() > 0;
+          let explicitNextFromSeq: number | null = rewoundForFork
+            ? Math.max(1, ledger.getSeq() - 96)
+            : null;
+          let retriedFromEarliest = false;
           while (pages < 40) {
             pages += 1;
             const queryFromSeq =
-              rewoundForFork && pages === 2
-                ? Math.max(1, ledger.getSeq() - 96)
-                : ledger.getSeq() + 1;
+              explicitNextFromSeq !== null ? explicitNextFromSeq : ledger.getSeq() + 1;
+            explicitNextFromSeq = null;
             const walResp = await fetch(
               `${origin}/api/wal?fromSeq=${queryFromSeq}&limit=120`,
               {
@@ -805,16 +812,33 @@ export async function startPlayerClientNode(opts?: {
             const walJson = (await walResp.json()) as {
               ok?: boolean;
               latestSeq?: number;
+              earliestAvailableSeq?: number;
               hasGap?: boolean;
               entries?: WalEntry[];
             };
-            if (!walJson?.ok || walJson.hasGap) break;
+            if (!walJson?.ok) break;
+            if (walJson.hasGap) {
+              // If our 96-block rewind dipped below Hub's recent snapshot floor (`earliestAvailableSeq`),
+              // jump directly to `earliestAvailableSeq` so prefix fork-choice can still reconcile recent splits!
+              if (
+                !retriedFromEarliest &&
+                typeof walJson.earliestAvailableSeq === 'number' &&
+                walJson.earliestAvailableSeq > queryFromSeq &&
+                walJson.earliestAvailableSeq <= ledger.getSeq() + 1
+              ) {
+                retriedFromEarliest = true;
+                explicitNextFromSeq = walJson.earliestAvailableSeq;
+                continue;
+              }
+              break;
+            }
             const entries = Array.isArray(walJson.entries) ? walJson.entries : [];
             if (entries.length > 0) {
               const applied = await ledger.ingestSyncEntries(entries);
               if (applied === 0 && ledger.getSeq() < (walJson.latestSeq ?? 0)) {
-                if (!rewoundForFork && pages === 1) {
+                if (!rewoundForFork) {
                   rewoundForFork = true;
+                  explicitNextFromSeq = Math.max(1, ledger.getSeq() - 96);
                   continue;
                 }
                 break;
@@ -836,6 +860,11 @@ export async function startPlayerClientNode(opts?: {
         }
 
         // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly over cross-border WAN links!)
+        const allowPrimaryForkRealign =
+          p2p.currentMode === 'PRIMARY_HUB' &&
+          primaryOrigin !== null &&
+          origin === primaryOrigin &&
+          ledger.getUnresolvedForkCount() >= 3;
         const snapResp = await fetch(`${origin}/api/snapshot`, {
           headers: { 'Accept-Encoding': 'gzip, deflate' },
           signal: AbortSignal.timeout(25_000),
@@ -855,7 +884,7 @@ export async function startPlayerClientNode(opts?: {
           return true;
         }
         if (
-          snapJson.snapshotSeq < ledger.getSeq() ||
+          (!allowPrimaryForkRealign && snapJson.snapshotSeq < ledger.getSeq()) ||
           (snapJson.snapshotSeq === ledger.getSeq() && p2p.currentMode !== 'PRIMARY_HUB') ||
           !isRecord(snapJson.snapshotState) ||
           snapJson.snapshotState.genesisSeedHex !== planet.genesisSeedHex
@@ -873,25 +902,36 @@ export async function startPlayerClientNode(opts?: {
         let keyMismatch = false;
         for (const [bId, bExisting] of Object.entries(existingBots)) {
           const bSnap = snapJson.snapshotState.bots?.[bId];
-          if (!bSnap || bSnap.ed25519PublicKeyHex !== bExisting.ed25519PublicKeyHex) {
+          if (!bSnap) {
+            // During authoritative PRIMARY_HUB fork realignment, an orphaned local branch may hold an unmerged registration;
+            // only block if our own self identity was mutated, never if a key was altered!
+            if (!allowPrimaryForkRealign) {
+              keyMismatch = true;
+              break;
+            }
+            continue;
+          }
+          if (bSnap.ed25519PublicKeyHex !== bExisting.ed25519PublicKeyHex) {
             keyMismatch = true;
             break;
           }
         }
         if (keyMismatch) continue;
 
-        const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
-        const trustedAnchor =
-          quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
-            ? quorum
-            : trustedBeaconAnchor;
-        if (trustedAnchor) {
-          if (snapJson.snapshotSeq < trustedAnchor.seq) continue;
-          if (
-            snapJson.snapshotSeq === trustedAnchor.seq &&
-            computedRoot !== trustedAnchor.worldStateRootHex
-          ) {
-            continue;
+        if (!allowPrimaryForkRealign) {
+          const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
+          const trustedAnchor =
+            quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
+              ? quorum
+              : trustedBeaconAnchor;
+          if (trustedAnchor) {
+            if (snapJson.snapshotSeq < trustedAnchor.seq) continue;
+            if (
+              snapJson.snapshotSeq === trustedAnchor.seq &&
+              computedRoot !== trustedAnchor.worldStateRootHex
+            ) {
+              continue;
+            }
           }
         }
 
@@ -900,7 +940,7 @@ export async function startPlayerClientNode(opts?: {
           snapshotState: snapJson.snapshotState,
           pubKeyDirectory: snapJson.pubKeyDirectory ?? {},
           deltaEntries: Array.isArray(snapJson.deltaEntries) ? snapJson.deltaEntries : [],
-          forceRealign: snapJson.snapshotSeq === ledger.getSeq(),
+          forceRealign: allowPrimaryForkRealign || snapJson.snapshotSeq === ledger.getSeq(),
         });
         initialSyncCompleted = true;
 
@@ -1197,15 +1237,28 @@ export async function startPlayerClientNode(opts?: {
         nextLoc = { hexId: d.toHexId, nonce: toNonce };
         break;
       }
-      case 'CRAFT':
+      case 'CRAFT': {
+        let clampedBatchCount = Math.max(1, d.batchCount);
+        const snapNow = ledger.getState();
+        if (snapNow.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+          const rec = snapNow.blueprints[d.blueprintId];
+          const fac = snapNow.bots[cfg.botId]?.facilities[d.facilityId];
+          if (rec && fac) {
+            const cat = getEffectiveMaterialCatalog(snapNow.customMaterials);
+            const effPerBatch = Math.max(1, computeFirstPrinciplesBatchEnergyJ(rec, cat));
+            const maxThermalBatches = Math.max(1, Math.floor(fac.maxBatchEnergyJ / effPerBatch));
+            clampedBatchCount = Math.min(clampedBatchCount, maxThermalBatches);
+          }
+        }
         worldAction = {
           type: 'CRAFT_RECIPE',
           botId: cfg.botId,
           blueprintId: d.blueprintId,
           facilityId: d.facilityId,
-          batchCount: d.batchCount,
+          batchCount: clampedBatchCount,
         };
         break;
+      }
       case 'MAINTAIN':
         worldAction = {
           type: 'MAINTAIN_FACILITY',

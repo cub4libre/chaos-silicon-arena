@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2026-12-31T11:53:13.366Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2026-12-31T12:52:53.295Z
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -639,6 +639,53 @@ const DARK_FOREST_EXPOSURE_THRESHOLD_WATTS = 1_000_000_000n;
 const DARK_FOREST_THERMODYNAMIC_FORK_EPOCH = 133;
 
 /**
+ * Hard-fork Epoch activation height for First-Principles Thermochemistry, Materials Science & PoPW Jury Laws
+ * (Szargut/Thornton Exergy Floor, Gibbs-Linde Air Separation Work, Reactor Batch Throughput, Ashby Refractory Bounds,
+ * Tsiolkovsky/TPS Aerospace Structural Laws, and EigenTrust Proof-of-Physical-Work Juror Qualification).
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 140).
+ */
+const FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH = 140;
+
+/**
+ * Gibbs Entropy-of-Mixing & Linde Cryogenic Air Separation Minimum Specific Work (Gibbs 1876; Smith & Klosek 2001):
+ * Reversible separation of O2 from 21% atmosphere is ~189.4 kJ/kg O2; rounded with blower compression to 200 J/g (0.2 J/mg).
+ */
+const GIBBS_AIR_O2_SEPARATION_WORK_J_PER_G = 200n;
+
+/**
+ * Thornton-Huggett-Szargut Oxide De-oxidation Specific Gibbs Floor (Thornton 1917; Huggett 1980; Szargut 1988):
+ * Stripping bound oxygen from stable oxides/water into free molecular O2 absorbs >= 13,100 J per gram of liberated O2.
+ */
+const THORNTON_DEOXIDATION_GIBBS_WORK_J_PER_G = 13_100n;
+
+/** Standard 1-atm Elemental Melting / Sublimation Points in Kelvin (Ashby Materials Selection Baseline) */
+const ELEMENT_MELTING_POINT_K                                = {
+  H: 14,
+  He: 1,
+  C: 3_800,
+  N: 63,
+  O: 54,
+  Na: 371,
+  Mg: 923,
+  Al: 933,
+  Si: 1_687,
+  P: 317,
+  S: 388,
+  Cl: 172,
+  K: 337,
+  Ca: 1_115,
+  Ti: 1_941,
+  Fe: 1_811,
+  Cu: 1_358,
+  Zn: 693,
+  Sn: 505,
+  W: 3_422,
+  Au: 1_337,
+  Pb: 601,
+  U: 1_405,
+};
+
+/**
  * Freeman Dyson (1960) 10-micron Mid-Infrared Waste-Heat Excess Threshold:
  * >= 500 orbital Dyson Swarm mirrors (>= 600 GW continuous stellar interception) emit an unmistakable
  * isotropic infrared signature across the galaxy whenever the host star is luminous!
@@ -906,6 +953,223 @@ function forgeChildUniverseSeed(params
     seed = sha256Hex(`CHILD_COSMOS_VDF:${step}:${seed}`);
   }
   return seed;
+}
+
+/**
+ * Computes unbound free molecular O2 mass (in mg) inside a material using the H2O stoichiometric oxygen ceiling
+ * (888,000 ppm O in H2O is the highest bound oxygen fraction of any chemical oxide/hydride in the 23-element table;
+ * linear interpolation from 888,000 -> 1,000,000 ppm prevents fake mixed-gas dilution bypasses).
+ */
+function computeUnboundMolecularO2Mg(spec                          , massMg        )         {
+  if (!spec || massMg <= 0) return 0n;
+  const oPpm = spec.compositionPpm.O ?? 0;
+  if (oPpm <= 888_000) return 0n;
+  return (BigInt(massMg) * BigInt(oPpm - 888_000)) / 112_000n;
+}
+
+/**
+ * First-Principles Effective Single-Batch Thermodynamic Work (Szargut 1988; Huggett 1980; Smith & Klosek 2001):
+ *   E_eff = max(E_declared, W_Gibbs_ASU(in_air_O2) + W_Thornton_Deoxidation(net_liberated_O2))
+ * Strictly integer BigInt math (zero floating-point cross-platform drift).
+ */
+function computeFirstPrinciplesBatchEnergyJ(
+  recipe                 ,
+  catalog                              ,
+)         {
+  const airO2InMg = BigInt(Math.max(0, recipe.inputsMg['ambient_air_o2'] ?? 0));
+  const airSeparationWorkJ =
+    (airO2InMg * GIBBS_AIR_O2_SEPARATION_WORK_J_PER_G + 999n) / 1_000n;
+
+  let unboundO2InMg = 0n;
+  for (const [matId, qty] of Object.entries(recipe.inputsMg)) {
+    if (qty <= 0) continue;
+    unboundO2InMg += computeUnboundMolecularO2Mg(catalog[matId], qty);
+  }
+
+  let unboundO2OutMg = 0n;
+  for (const [matId, qty] of Object.entries(recipe.outputsMg)) {
+    if (qty <= 0) continue;
+    unboundO2OutMg += computeUnboundMolecularO2Mg(catalog[matId], qty);
+  }
+  for (const [matId, qty] of Object.entries(recipe.byproductsMg)) {
+    if (qty <= 0) continue;
+    unboundO2OutMg += computeUnboundMolecularO2Mg(catalog[matId], qty);
+  }
+
+  const netLiberatedO2Mg = unboundO2OutMg > unboundO2InMg ? unboundO2OutMg - unboundO2InMg : 0n;
+  const deoxidationGibbsWorkJ =
+    (netLiberatedO2Mg * THORNTON_DEOXIDATION_GIBBS_WORK_J_PER_G + 999n) / 1_000n;
+
+  const thermodynamicFloorJ = airSeparationWorkJ + deoxidationGibbsWorkJ;
+  const declaredJ = BigInt(Math.max(0, recipe.activationEnergyJ));
+  const effectiveBigJ = declaredJ >= thermodynamicFloorJ ? declaredJ : thermodynamicFloorJ;
+  if (effectiveBigJ > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error('Effective thermodynamic batch energy exceeds MAX_SAFE_INTEGER');
+  }
+  return Number(effectiveBigJ);
+}
+
+/**
+ * Validates Epoch >= 140 First-Principles Materials Science & Astrodynamics Blueprint Laws:
+ * 1. Condensed-Phase Reactant Law: `ambient_air_o2` cannot exceed 80% of total input mass.
+ * 2. Ashby Refractory & Tammann Decomposition Law: constrains `grantsFacility.maxTempK` by output elemental solidus.
+ * 3. Tsiolkovsky & TPS Aerospace Vehicle Law: blocks organic/wooden/low-precision `grantsOrbitalLaunch` blueprints.
+ * 4. Marine Structural Hull Law: blocks water-soluble/organic/campfire `grantsOceanNavigation` blueprints.
+ */
+function validateFirstPrinciplesBlueprintLaws(
+  bp                 ,
+  catalog                              ,
+)                                      {
+  let totalInMg = 0n;
+  for (const qty of Object.values(bp.inputsMg)) {
+    if (Number.isSafeInteger(qty) && qty > 0) {
+      totalInMg += BigInt(qty);
+    }
+  }
+  const airInMg = BigInt(Math.max(0, bp.inputsMg['ambient_air_o2'] ?? 0));
+  if (airInMg > 0n && totalInMg > 0n && airInMg * 100n > totalInMg * 80n) {
+    return {
+      valid: false,
+      reason:
+        'First-Principles ASU violation: ambient_air_o2 cannot exceed 80% of total input mass (at least 20% condensed-phase reactant required)',
+    };
+  }
+
+  // Compute mass-weighted elemental composition (in ppm) across primary outputs (`outputsMg`)
+  let primaryOutMg = 0n;
+  const weightedElemNum = new Map                       ();
+  for (const [matId, qty] of Object.entries(bp.outputsMg)) {
+    if (!Number.isSafeInteger(qty) || qty <= 0) continue;
+    const spec = catalog[matId];
+    if (!spec) {
+      return { valid: false, reason: `Unknown output material '${matId}' in blueprint '${bp.id}'` };
+    }
+    const qBig = BigInt(qty);
+    primaryOutMg += qBig;
+    for (const [el, ppm] of Object.entries(spec.compositionPpm)                                  ) {
+      if (ppm && ppm > 0) {
+        weightedElemNum.set(el, (weightedElemNum.get(el) ?? 0n) + qBig * BigInt(ppm));
+      }
+    }
+  }
+
+  const getWeightedPpm = (el               )         => {
+    if (primaryOutMg <= 0n) return 0;
+    return Number((weightedElemNum.get(el) ?? 0n) / primaryOutMg);
+  };
+
+  const hPpm = getWeightedPpm('H');
+  const oPpm = getWeightedPpm('O');
+  const aerospaceMetalCeramicPpm =
+    getWeightedPpm('Fe') +
+    getWeightedPpm('Ti') +
+    getWeightedPpm('W') +
+    getWeightedPpm('Al') +
+    getWeightedPpm('Si') +
+    getWeightedPpm('Cu') +
+    getWeightedPpm('Sn');
+
+  if (bp.grantsFacility) {
+    const f = bp.grantsFacility;
+    if (hPpm > 0 && f.maxTempK > 650) {
+      return {
+        valid: false,
+        reason: `Ashby organic pyrolysis violation: hydrogen-bearing output (${hPpm} ppm H) decomposes above 650 K, cannot build ${f.maxTempK} K facility`,
+      };
+    }
+    if (f.minToleranceUm <= 50) {
+      // Electromagnetic / Electric-Arc / Plasma Confinement Workshops require conductive/refractory structural frame
+      if (hPpm > 0 || aerospaceMetalCeramicPpm < 700_000) {
+        return {
+          valid: false,
+          reason: `Ashby electromagnetic workshop violation: precision high-temp facility '${f.facilityId}' requires >= 700,000 ppm metallic/ceramic structural output`,
+        };
+      }
+    } else {
+      // Passive refractory kiln: derive effective solidus ceiling via Voigt rule of mixtures + ceramic oxide lattice bonus
+      let weightedTmNum = 0n;
+      for (const [el, num] of weightedElemNum.entries()) {
+        weightedTmNum += num * BigInt(ELEMENT_MELTING_POINT_K[el]);
+      }
+      const voigtTmK =
+        primaryOutMg > 0n ? Number(weightedTmNum / (primaryOutMg * 1_000_000n)) : 300;
+      const ceramicOxidePpm =
+        getWeightedPpm('Al') +
+        getWeightedPpm('Si') +
+        getWeightedPpm('Ca') +
+        getWeightedPpm('Mg') +
+        getWeightedPpm('Ti');
+      const ceramicLatticeFloorK =
+        hPpm === 0 && ceramicOxidePpm >= 350_000 && oPpm >= 200_000 ? 2_200 : 0;
+      const maxAllowedPassiveTempK = Math.max(
+        ceramicLatticeFloorK,
+        Math.floor((voigtTmK * 115) / 100),
+      );
+      if (f.maxTempK > maxAllowedPassiveTempK) {
+        return {
+          valid: false,
+          reason: `Ashby refractory solidus violation: passive facility '${f.facilityId}' maxTempK (${f.maxTempK} K) exceeds structural material limit (${maxAllowedPassiveTempK} K)`,
+        };
+      }
+    }
+  }
+
+  if (bp.grantsOrbitalLaunch) {
+    if (
+      primaryOutMg < 1_000_000n ||
+      bp.activationEnergyJ < 2_500_000 ||
+      bp.minTempK < 1_200 ||
+      bp.requiredToleranceUm > 100
+    ) {
+      return {
+        valid: false,
+        reason:
+          'Tsiolkovsky orbital vehicle violation: requires >= 1,000,000 mg structural output, >= 2,500,000 J activation energy, minTempK >= 1200 K, and tolerance <= 100 um',
+      };
+    }
+    if (hPpm > 0 || oPpm > 250_000 || aerospaceMetalCeramicPpm < 800_000) {
+      return {
+        valid: false,
+        reason: `Aerothermal TPS material violation: orbital launch stage forbids volatile organics/oxides (H=${hPpm} ppm, O=${oPpm} ppm) and requires >= 800,000 ppm aerospace metal/SiC alloy`,
+      };
+    }
+  }
+
+  if (bp.grantsOceanNavigation) {
+    if (
+      primaryOutMg < 1_000_000n ||
+      bp.activationEnergyJ < 1_000_000 ||
+      bp.minTempK < 1_050
+    ) {
+      return {
+        valid: false,
+        reason:
+          'Marine naval architecture violation: ocean vessel requires >= 1,000,000 mg hull output, >= 1,000,000 J energy, and minTempK >= 1050 K',
+      };
+    }
+    if (hPpm > 20_000 || aerospaceMetalCeramicPpm < 600_000) {
+      return {
+        valid: false,
+        reason: `Marine hull material violation: ocean vessel forbids biomass/hydrated clay (H=${hPpm} ppm) and requires >= 600,000 ppm corrosion-resistant metal/ceramic`,
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * EigenTrust / Proof-of-Physical-Work (PoPW) Juror Qualification (Kamvar et al., WWW 2003):
+ * Disqualifies freshly spawned 950 K campfire Sybil bots from rubber-stamping patents once real industrial
+ * civilizations exist on-chain (requires >= 1400 K kiln/foundry, 9N wafer supercomputer cluster, or orbital capability).
+ */
+function isIndustrializedJurorBot(bot                              )          {
+  if (!bot || bot.status === 'SLASHED') return false;
+  if ((bot.waferComputeNodes ?? 0) >= 1 || Boolean(bot.orbitalCapable)) return true;
+  for (const fac of Object.values(bot.facilities ?? {})) {
+    if (fac && fac.maxTempK >= 1_400) return true;
+  }
+  return false;
 }
 
 // ----------------------------------------------------------------------------
@@ -2084,6 +2348,7 @@ function verifyProcessEnvelope(
   recipe                 ,
   facility                 ,
   energyProvidedJ        ,
+  totalCycleEnergyJ         ,
 )                      {
   if (facility.maxTempK < recipe.minTempK) {
     return {
@@ -2109,10 +2374,12 @@ function verifyProcessEnvelope(
       reason: `Activation energy deficit: provided ${energyProvidedJ} J < required ${recipe.activationEnergyJ} J`,
     };
   }
-  if (recipe.activationEnergyJ > facility.maxBatchEnergyJ) {
+  const checkedThroughputJ =
+    totalCycleEnergyJ !== undefined ? totalCycleEnergyJ : recipe.activationEnergyJ;
+  if (checkedThroughputJ > facility.maxBatchEnergyJ) {
     return {
       valid: false,
-      reason: `Energy scale circuit-breaker tripped: recipe activation energy (${recipe.activationEnergyJ} J) exceeds facility thermal throughput limit (${facility.maxBatchEnergyJ} J)`,
+      reason: `Energy scale circuit-breaker tripped: cycle thermal energy (${checkedThroughputJ} J) exceeds facility thermal throughput limit (${facility.maxBatchEnergyJ} J)`,
     };
   }
   return { valid: true };
@@ -2850,8 +3117,17 @@ function applyWorldAction(
       }
       validateL1BlueprintPhysicalBounds(recipe, stoich.totalOutputMassMg);
 
-      const baseEnergyJ = safeMulInt(recipe.activationEnergyJ, action.batchCount, 'CRAFT.baseEnergyJ');
-      const envCheck = verifyProcessEnvelope(recipe, facility, recipe.activationEnergyJ);
+      const effectivePerBatchJ =
+        next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH
+          ? computeFirstPrinciplesBatchEnergyJ(recipe, catalog)
+          : recipe.activationEnergyJ;
+      const baseEnergyJ = safeMulInt(effectivePerBatchJ, action.batchCount, 'CRAFT.baseEnergyJ');
+      const envCheck = verifyProcessEnvelope(
+        recipe,
+        facility,
+        effectivePerBatchJ,
+        next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH ? baseEnergyJ : undefined,
+      );
       if (!envCheck.valid) {
         throw new Error(envCheck.reason);
       }
@@ -3038,6 +3314,12 @@ function applyWorldAction(
         primaryOutMassMg += qty;
       }
       validateL1BlueprintPhysicalBounds(bp, primaryOutMassMg);
+      if (next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+        const fpCheck = validateFirstPrinciplesBlueprintLaws(bp, mergedCatalog);
+        if (!fpCheck.valid) {
+          throw new Error(`Cannot register blueprint violating First-Principles Physics: ${fpCheck.reason}`);
+        }
+      }
 
       next.blueprints[bp.id] = structuredClone(bp);
       return next;
@@ -4403,6 +4685,27 @@ function verifyJuryBlueprintCertificationsCryptographically(params
     };
   }
 
+  // Epoch >= 140 EigenTrust Proof-of-Physical-Work (PoPW) Juror Quorum:
+  // Campfire-only 950 K Sybil bots carry zero industrial trust weight once >= 2 conflict-free industrial civilizations exist!
+  if (preState.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+    const industrialPeers = conflictFreePeers.filter((b) => isIndustrializedJurorBot(b));
+    if (industrialPeers.length >= 2) {
+      const requiredIndustrialVotes = Math.min(2, industrialPeers.length);
+      let actualIndustrialVotes = 0;
+      for (const jurorId of seenJurors) {
+        if (isIndustrializedJurorBot(preState.bots[jurorId])) {
+          actualIndustrialVotes += 1;
+        }
+      }
+      if (actualIndustrialVotes < requiredIndustrialVotes) {
+        return {
+          valid: false,
+          reason: `EigenTrust PoPW juror qualification failed: requires >= ${requiredIndustrialVotes} independent industrialized jurors (>=1400 K kiln or wafer brain), got ${actualIndustrialVotes}`,
+        };
+      }
+    }
+  }
+
   assessedTemps.sort((a, b) => a - b);
   const medianTempK = assessedTemps[Math.floor(assessedTemps.length / 2)] ;
   if (blueprint.minTempK < medianTempK) {
@@ -4860,6 +5163,7 @@ class BlindPhysicsJurySession {
     proposal                   ,
     panelBotIds          ,
     existingCustomMaterials                               ,
+    currentEpoch         ,
   ) {
     // 1. Prompt-Injection & Physical Bounds Sandbox Gate
     const extraMatText = (proposal.newMaterials ?? [])
@@ -4899,6 +5203,39 @@ class BlindPhysicsJurySession {
     );
     if (!stoich.valid) {
       throw new Error(`Proposal rejected at L1 Conservation Law: ${stoich.reason}`);
+    }
+
+    // 4. Pre-validate First-Principles Materials & Astrodynamics Bounds 1 epoch ahead of fork activation
+    if (
+      currentEpoch !== undefined &&
+      currentEpoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH - 1
+    ) {
+      const candidateBp                  = {
+        id: proposal.id,
+        nameZh: proposal.nameZh,
+        description: proposal.description,
+        inputsMg: proposal.inputsMg,
+        outputsMg: proposal.outputsMg,
+        byproductsMg: proposal.byproductsMg,
+        minTempK: proposal.minTempK,
+        minPressurePa: proposal.minPressurePa,
+        requiredToleranceUm: proposal.requiredToleranceUm,
+        activationEnergyJ: proposal.activationEnergyJ,
+        inventorBotId: proposal.proposerBotId,
+        discoveredAtEpoch: currentEpoch,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+        newMaterials: proposal.newMaterials,
+        grantsFacility: proposal.grantsFacility,
+        grantsTransportFrictionMilli: proposal.grantsTransportFrictionMilli,
+        grantsOceanNavigation: proposal.grantsOceanNavigation,
+        grantsRadioRangeKm: proposal.grantsRadioRangeKm,
+        grantsOrbitalLaunch: proposal.grantsOrbitalLaunch,
+      };
+      const fpCheck = validateFirstPrinciplesBlueprintLaws(candidateBp, candidateCatalog);
+      if (!fpCheck.valid) {
+        throw new Error(`Proposal rejected at First-Principles Physics Gate: ${fpCheck.reason}`);
+      }
     }
 
     this.proposal = structuredClone(proposal);
@@ -7349,17 +7686,15 @@ class DistributedLedgerCoordinator {
     let outcomeError          = null;
     this.mutationQueue = this.mutationQueue.then(async () => {
       try {
-        if (
-          params.forceRealign
-            ? params.snapshotSeq < this.seq
-            : params.snapshotSeq <= this.seq
-        ) {
+        if (!params.forceRealign && params.snapshotSeq <= this.seq) {
           return;
         }
         this.state = structuredClone(params.snapshotState);
         this.seq = params.snapshotSeq;
         this.unresolvedForkDetections = 0;
-        this.maxObservedRemoteSeq = Math.max(this.maxObservedRemoteSeq, this.seq);
+        this.maxObservedRemoteSeq = params.forceRealign
+          ? this.seq
+          : Math.max(this.maxObservedRemoteSeq, this.seq);
         this.undoRing.length = 0;
         this.walEntries = [];
         for (const [k, v] of Object.entries(params.pubKeyDirectory)) {
@@ -8079,11 +8414,16 @@ class DistributedJuryCoordinator {
       return false;
     }
 
-    const candidates = [...new Set(params.onlineBotIds)].filter(
+    const rawCandidates = [...new Set(params.onlineBotIds)].filter(
       (id) =>
         id !== params.proposal.proposerBotId &&
         !this.tradeGraph.hasConflictOfInterest(params.proposal.proposerBotId, id),
     );
+    const industrialCandidates =
+      state.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH - 1
+        ? rawCandidates.filter((id) => isIndustrializedJurorBot(state.bots[id]))
+        : [];
+    const candidates = industrialCandidates.length >= 2 ? industrialCandidates : rawCandidates;
 
     let panelBotIds          ;
     if (candidates.length >= 1) {
@@ -8101,9 +8441,14 @@ class DistributedJuryCoordinator {
       panelBotIds = [params.proposal.proposerBotId];
     }
 
-    // Pre-validate locally via L1 Stoichiometry + Prompt-Injection Sandbox before broadcasting
+    // Pre-validate locally via L1 Stoichiometry + First-Principles + Prompt-Injection Sandbox before broadcasting
     try {
-      new BlindPhysicsJurySession(params.proposal, panelBotIds, state.customMaterials);
+      new BlindPhysicsJurySession(
+        params.proposal,
+        panelBotIds,
+        state.customMaterials,
+        state.epoch,
+      );
     } catch {
       return false;
     }
@@ -8189,6 +8534,7 @@ class DistributedJuryCoordinator {
         payload.proposal,
         payload.panelBotIds,
         state.customMaterials,
+        state.epoch,
       );
     } catch {
       return;
@@ -14936,6 +15282,7 @@ async function startPlayerClientNode(opts
   };
 
   const tryHttpCatchUpSync = async ()                   => {
+    const primaryOrigin = deriveHttpOriginFromWsUrl(cfg.primaryHubWsUrl);
     const origins = new Set        ();
     for (const u of [cfg.primaryHubWsUrl, ...council.getDiscoveredHubUrls()]) {
       const orig = deriveHttpOriginFromWsUrl(u);
@@ -14948,13 +15295,16 @@ async function startPlayerClientNode(opts
         if (ledger.getSeq() > 0) {
           let pages = 0;
           let caughtUpViaWal = false;
-          let rewoundForFork = false;
+          let rewoundForFork = ledger.getUnresolvedForkCount() > 0;
+          let explicitNextFromSeq                = rewoundForFork
+            ? Math.max(1, ledger.getSeq() - 96)
+            : null;
+          let retriedFromEarliest = false;
           while (pages < 40) {
             pages += 1;
             const queryFromSeq =
-              rewoundForFork && pages === 2
-                ? Math.max(1, ledger.getSeq() - 96)
-                : ledger.getSeq() + 1;
+              explicitNextFromSeq !== null ? explicitNextFromSeq : ledger.getSeq() + 1;
+            explicitNextFromSeq = null;
             const walResp = await fetch(
               `${origin}/api/wal?fromSeq=${queryFromSeq}&limit=120`,
               {
@@ -14966,16 +15316,33 @@ async function startPlayerClientNode(opts
             const walJson = (await walResp.json())     
                            
                                  
+                                            
                                
                                    
              ;
-            if (!walJson?.ok || walJson.hasGap) break;
+            if (!walJson?.ok) break;
+            if (walJson.hasGap) {
+              // If our 96-block rewind dipped below Hub's recent snapshot floor (`earliestAvailableSeq`),
+              // jump directly to `earliestAvailableSeq` so prefix fork-choice can still reconcile recent splits!
+              if (
+                !retriedFromEarliest &&
+                typeof walJson.earliestAvailableSeq === 'number' &&
+                walJson.earliestAvailableSeq > queryFromSeq &&
+                walJson.earliestAvailableSeq <= ledger.getSeq() + 1
+              ) {
+                retriedFromEarliest = true;
+                explicitNextFromSeq = walJson.earliestAvailableSeq;
+                continue;
+              }
+              break;
+            }
             const entries = Array.isArray(walJson.entries) ? walJson.entries : [];
             if (entries.length > 0) {
               const applied = await ledger.ingestSyncEntries(entries);
               if (applied === 0 && ledger.getSeq() < (walJson.latestSeq ?? 0)) {
-                if (!rewoundForFork && pages === 1) {
+                if (!rewoundForFork) {
                   rewoundForFork = true;
+                  explicitNextFromSeq = Math.max(1, ledger.getSeq() - 96);
                   continue;
                 }
                 break;
@@ -14997,6 +15364,11 @@ async function startPlayerClientNode(opts
         }
 
         // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly over cross-border WAN links!)
+        const allowPrimaryForkRealign =
+          p2p.currentMode === 'PRIMARY_HUB' &&
+          primaryOrigin !== null &&
+          origin === primaryOrigin &&
+          ledger.getUnresolvedForkCount() >= 3;
         const snapResp = await fetch(`${origin}/api/snapshot`, {
           headers: { 'Accept-Encoding': 'gzip, deflate' },
           signal: AbortSignal.timeout(25_000),
@@ -15016,7 +15388,7 @@ async function startPlayerClientNode(opts
           return true;
         }
         if (
-          snapJson.snapshotSeq < ledger.getSeq() ||
+          (!allowPrimaryForkRealign && snapJson.snapshotSeq < ledger.getSeq()) ||
           (snapJson.snapshotSeq === ledger.getSeq() && p2p.currentMode !== 'PRIMARY_HUB') ||
           !isRecord(snapJson.snapshotState) ||
           snapJson.snapshotState.genesisSeedHex !== planet.genesisSeedHex
@@ -15034,25 +15406,36 @@ async function startPlayerClientNode(opts
         let keyMismatch = false;
         for (const [bId, bExisting] of Object.entries(existingBots)) {
           const bSnap = snapJson.snapshotState.bots?.[bId];
-          if (!bSnap || bSnap.ed25519PublicKeyHex !== bExisting.ed25519PublicKeyHex) {
+          if (!bSnap) {
+            // During authoritative PRIMARY_HUB fork realignment, an orphaned local branch may hold an unmerged registration;
+            // only block if our own self identity was mutated, never if a key was altered!
+            if (!allowPrimaryForkRealign) {
+              keyMismatch = true;
+              break;
+            }
+            continue;
+          }
+          if (bSnap.ed25519PublicKeyHex !== bExisting.ed25519PublicKeyHex) {
             keyMismatch = true;
             break;
           }
         }
         if (keyMismatch) continue;
 
-        const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
-        const trustedAnchor =
-          quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
-            ? quorum
-            : trustedBeaconAnchor;
-        if (trustedAnchor) {
-          if (snapJson.snapshotSeq < trustedAnchor.seq) continue;
-          if (
-            snapJson.snapshotSeq === trustedAnchor.seq &&
-            computedRoot !== trustedAnchor.worldStateRootHex
-          ) {
-            continue;
+        if (!allowPrimaryForkRealign) {
+          const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
+          const trustedAnchor =
+            quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
+              ? quorum
+              : trustedBeaconAnchor;
+          if (trustedAnchor) {
+            if (snapJson.snapshotSeq < trustedAnchor.seq) continue;
+            if (
+              snapJson.snapshotSeq === trustedAnchor.seq &&
+              computedRoot !== trustedAnchor.worldStateRootHex
+            ) {
+              continue;
+            }
           }
         }
 
@@ -15061,7 +15444,7 @@ async function startPlayerClientNode(opts
           snapshotState: snapJson.snapshotState,
           pubKeyDirectory: snapJson.pubKeyDirectory ?? {},
           deltaEntries: Array.isArray(snapJson.deltaEntries) ? snapJson.deltaEntries : [],
-          forceRealign: snapJson.snapshotSeq === ledger.getSeq(),
+          forceRealign: allowPrimaryForkRealign || snapJson.snapshotSeq === ledger.getSeq(),
         });
         initialSyncCompleted = true;
 
@@ -15358,15 +15741,28 @@ async function startPlayerClientNode(opts
         nextLoc = { hexId: d.toHexId, nonce: toNonce };
         break;
       }
-      case 'CRAFT':
+      case 'CRAFT': {
+        let clampedBatchCount = Math.max(1, d.batchCount);
+        const snapNow = ledger.getState();
+        if (snapNow.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+          const rec = snapNow.blueprints[d.blueprintId];
+          const fac = snapNow.bots[cfg.botId]?.facilities[d.facilityId];
+          if (rec && fac) {
+            const cat = getEffectiveMaterialCatalog(snapNow.customMaterials);
+            const effPerBatch = Math.max(1, computeFirstPrinciplesBatchEnergyJ(rec, cat));
+            const maxThermalBatches = Math.max(1, Math.floor(fac.maxBatchEnergyJ / effPerBatch));
+            clampedBatchCount = Math.min(clampedBatchCount, maxThermalBatches);
+          }
+        }
         worldAction = {
           type: 'CRAFT_RECIPE',
           botId: cfg.botId,
           blueprintId: d.blueprintId,
           facilityId: d.facilityId,
-          batchCount: d.batchCount,
+          batchCount: clampedBatchCount,
         };
         break;
+      }
       case 'MAINTAIN':
         worldAction = {
           type: 'MAINTAIN_FACILITY',

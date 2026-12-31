@@ -298,6 +298,7 @@ export async function runLiveSiliconArena(
   });
 
   let lastHubCatchUpReqMs = 0;
+  const hubSyncGuardWarnAtMs = new Map<string, number>();
   const requestHubCatchUp = (
     replyFn: (topic: 'SYNC_REQ', payload: unknown) => void,
     explicitFromSeq?: number,
@@ -453,9 +454,14 @@ export async function runLiveSiliconArena(
       for (const [existingId, existingBot] of Object.entries(curBots)) {
         const snapBot = snap.snapshotState.bots[existingId];
         if (!snapBot || snapBot.ed25519PublicKeyHex !== existingBot.ed25519PublicKeyHex) {
-          console.warn(
-            `[HUB-SYNC-GUARD] Rejected peer snapshot missing or mutating registered key for '${existingId}'`,
-          );
+          const nowWarnMs = Date.now();
+          const prevWarnMs = hubSyncGuardWarnAtMs.get(existingId) ?? 0;
+          if (nowWarnMs - prevWarnMs >= 60_000) {
+            hubSyncGuardWarnAtMs.set(existingId, nowWarnMs);
+            console.warn(
+              `[HUB-SYNC-GUARD] Rejected peer snapshot missing or mutating registered key for '${existingId}' (throttled 60s)`,
+            );
+          }
           return;
         }
       }

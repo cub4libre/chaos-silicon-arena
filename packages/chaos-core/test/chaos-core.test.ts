@@ -4,6 +4,7 @@ import {
   CHILD_UNIVERSE_IGNITION_ENERGY_J,
   DARK_FOREST_THERMODYNAMIC_FORK_EPOCH,
   DYSON_INFRARED_EXPOSURE_MIRRORS,
+  FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   GENESIS_CORE_FACILITY,
   GENESIS_PUBLIC_BLUEPRINTS,
   MATERIAL_CATALOG,
@@ -1362,5 +1363,271 @@ describe('CHAOS Core — Phase 1 Deterministic Genesis & Physics Engine', () => 
       parseStellarEnergyBigInt(postHunter.stellarEnergyReserveJ) > CHILD_UNIVERSE_IGNITION_ENERGY_J,
       'Hunter MUST siphon 25% of victim stellar energy reserve!',
     );
+  });
+
+  it('Epoch >= 140 First-Principles Laws enforce Szargut/Thornton exergy, Gibbs ASU work, reactor batch throughput, Ashby refractory & Tsiolkovsky aerospace materials', () => {
+    const seed = forgeGenesisSeed({
+      tonBlockHash: 'fp_phys_b',
+      drandRandomness: 'fp_phys_d',
+      botCommits: ['fp_phys_c'],
+      vdfIterations: 40,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    let state = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+
+    const landHex = planet.cells.find((c) => !c.isOcean)!.hexId;
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_BOT',
+      botId: 'physicist',
+      telegramUsername: '@physicist',
+      ed25519PublicKeyHex: 'ab'.repeat(32),
+      stakedNanoTon: '1000000000',
+      spawnHexId: landHex,
+      locationNonce: 'fp_nonce_1',
+    });
+
+    // Legacy pre-140 blueprint registered at Epoch 130 (e.g. thin-air O2 condenser with 100 J fake activation energy)
+    state.epoch = 130;
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_JURY_BLUEPRINT',
+      blueprint: {
+        id: 'legacy_thin_air_o2_condenser',
+        nameZh: '旧纪元大气抽氧凝结术',
+        description: '历史遗留零能耗抽空气蓝图',
+        newMaterials: [
+          {
+            id: 'liquid_o2_dewar',
+            nameZh: '液氧杜瓦瓶',
+            formula: 'O2',
+            category: 'REFINED_MATERIAL',
+            compositionPpm: { O: 1_000_000 },
+          },
+        ],
+        inputsMg: { ambient_air_o2: 100_000 },
+        outputsMg: { liquid_o2_dewar: 100_000 },
+        byproductsMg: {},
+        minTempK: 300,
+        minPressurePa: 100_000,
+        requiredToleranceUm: 2_000,
+        activationEnergyJ: 100,
+        inventorBotId: 'physicist',
+        discoveredAtEpoch: 130,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+      },
+    });
+
+    // Advance into First-Principles Physics Fork (Epoch 140)
+    state.epoch = FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH;
+    const bot = state.bots['physicist']!;
+    bot.stellarEnergyReserveJ = '500000000000'; // 500 GJ
+    bot.energyJ = bot.maxBatteryJ;
+
+    // 1. 900K Campfire Wooden Rocket MUST be rejected at Epoch >= 140!
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'REGISTER_JURY_BLUEPRINT',
+          blueprint: {
+            id: 'wooden_campfire_rocket_exploit',
+            nameZh: '篝火烤硬木运载火箭',
+            description: '尝试在900K篝火把半斤木头烤成入轨火箭',
+            newMaterials: [
+              {
+                id: 'baked_wood_rocket',
+                nameZh: '烤木箭体',
+                formula: 'C0.50O0.44H0.06',
+                category: 'ENGINEERED_COMPONENT',
+                compositionPpm: { C: 500_000, O: 440_000, H: 60_000 },
+              },
+            ],
+            inputsMg: { hardwood_timber: 1_500_000 },
+            outputsMg: { baked_wood_rocket: 1_500_000 },
+            byproductsMg: {},
+            minTempK: 1_250,
+            minPressurePa: 200_000,
+            requiredToleranceUm: 20,
+            activationEnergyJ: 3_000_000,
+            inventorBotId: 'physicist',
+            discoveredAtEpoch: 140,
+            visibility: 'OPEN_PATENT',
+            royaltyPermille: 0,
+            grantsOrbitalLaunch: true,
+          },
+        }),
+      /Aerothermal TPS material violation/,
+    );
+
+    // 2. Pure thin-air materialization (>80% ambient_air_o2) MUST be rejected at Epoch >= 140!
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'REGISTER_JURY_BLUEPRINT',
+          blueprint: {
+            id: 'new_pure_air_condenser_exploit',
+            nameZh: '新纪元纯空气造物',
+            description: '无凝聚态反应物直接抽空气',
+            inputsMg: { ambient_air_o2: 1_000_000 },
+            outputsMg: { ambient_air_o2: 1_000_000 },
+            byproductsMg: {},
+            minTempK: 300,
+            minPressurePa: 100_000,
+            requiredToleranceUm: 1_000,
+            activationEnergyJ: 500_000,
+            inventorBotId: 'physicist',
+            discoveredAtEpoch: 140,
+            visibility: 'OPEN_PATENT',
+            royaltyPermille: 0,
+          },
+        }),
+      /First-Principles ASU violation/,
+    );
+
+    // 3. Ashby Refractory Law: Hydrogen-bearing biomass CANNOT build a 1800K furnace!
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'REGISTER_JURY_BLUEPRINT',
+          blueprint: {
+            id: 'wooden_high_temp_furnace_exploit',
+            nameZh: '硬木超高温熔炉',
+            description: '尝试用含氢木材搭建1800K高炉',
+            inputsMg: { hardwood_timber: 1_000_000 },
+            outputsMg: { hardwood_timber: 1_000_000 },
+            byproductsMg: {},
+            minTempK: 900,
+            minPressurePa: 100_000,
+            requiredToleranceUm: 1_000,
+            activationEnergyJ: 500_000,
+            inventorBotId: 'physicist',
+            discoveredAtEpoch: 140,
+            visibility: 'OPEN_PATENT',
+            royaltyPermille: 0,
+            grantsFacility: {
+              facilityId: 'wooden_blast_furnace',
+              nameZh: '木制高炉',
+              maxTempK: 1_800,
+              maxPressurePa: 150_000,
+              minToleranceUm: 500,
+              maxBatchEnergyJ: 10_000_000,
+            },
+          },
+        }),
+      /Ashby organic pyrolysis violation/,
+    );
+
+    // 4. Legitimate Metal-Ceramic / Alloy Orbital Rocket MUST pass First-Principles validation!
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_JURY_BLUEPRINT',
+      blueprint: {
+        id: 'valid_alloy_aerospike_rocket',
+        nameZh: '特种钢青铜气塞入轨运载火箭',
+        description: '零挥发耐高温特种结构钢与锡青铜涡轮泵精密总装入轨火箭',
+        newMaterials: [
+          {
+            id: 'valid_alloy_aerospike_stage',
+            nameZh: '特种合金气塞箭体',
+            formula: 'Fe0.495Cu0.44Sn0.06C0.005',
+            category: 'ENGINEERED_COMPONENT',
+            compositionPpm: { Fe: 495_000, Cu: 440_000, Sn: 60_000, C: 5_000 },
+          },
+        ],
+        inputsMg: { bronze_alloy: 1_000_000, carbon_steel: 1_000_000 },
+        outputsMg: { valid_alloy_aerospike_stage: 2_000_000 },
+        byproductsMg: {},
+        minTempK: 1_850,
+        minPressurePa: 450_000,
+        requiredToleranceUm: 20,
+        activationEnergyJ: 3_200_000,
+        inventorBotId: 'physicist',
+        discoveredAtEpoch: 140,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+        grantsOrbitalLaunch: true,
+      },
+    });
+    assert.ok(state.blueprints['valid_alloy_aerospike_rocket']);
+
+    // 5. Legacy thin-air condenser executed at Epoch >= 140 enforces 200 J/g ASU work AND reactor batch throughput cap!
+    // 100,000 mg (100 g) O2 -> 20,000 J effective per batch (instead of fake 100 J!).
+    // Genesis campfire maxBatchEnergyJ = 4,000,000 J -> max 200 batches allowed; 1,000 batches MUST trip circuit-breaker!
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'CRAFT_RECIPE',
+          botId: 'physicist',
+          blueprintId: 'legacy_thin_air_o2_condenser',
+          facilityId: 'genesis_manipulator_hearth',
+          batchCount: 1_000,
+        }),
+      /Energy scale circuit-breaker tripped/,
+    );
+    const stellarBeforeAsu = BigInt(state.bots['physicist']!.stellarEnergyReserveJ!);
+    const battBeforeAsu = BigInt(state.bots['physicist']!.energyJ);
+    state = applyWorldAction(state, planet, {
+      type: 'CRAFT_RECIPE',
+      botId: 'physicist',
+      blueprintId: 'legacy_thin_air_o2_condenser',
+      facilityId: 'genesis_manipulator_hearth',
+      batchCount: 10, // 10 * 20,000 J = 200,000 J (200x higher than fake 10 * 100 = 1,000 J!)
+    });
+    const totalAfterAsu =
+      BigInt(state.bots['physicist']!.stellarEnergyReserveJ!) +
+      BigInt(state.bots['physicist']!.energyJ);
+    assert.equal(stellarBeforeAsu + battBeforeAsu - totalAfterAsu, 200_000n);
+
+    // 6. Thornton-Huggett-Szargut Second-Law Oxide Electrolysis Floor:
+    // Splitting 1 kg hematite_ore (699.4 g Fe + 300.6 g O2) with fake declared 500 J MUST enforce >= 300.6 * 13,100 = 3,937,860 J!
+    state.bots['physicist']!.facilities['arc_cell'] = {
+      facilityId: 'arc_cell',
+      nameZh: '高温电解槽',
+      maxTempK: 2_500,
+      maxPressurePa: 500_000,
+      minToleranceUm: 20,
+      maxBatchEnergyJ: 50_000_000,
+    };
+    state.bots['physicist']!.inventoryMg['hematite_ore'] = 1_000_000;
+    state = applyWorldAction(state, planet, {
+      type: 'REGISTER_JURY_BLUEPRINT',
+      blueprint: {
+        id: 'underpriced_oxide_electrolysis',
+        nameZh: '虚报低能耗赤铁矿直解',
+        description: '测试热力学第二定律解离㶲下限自动纠偏',
+        newMaterials: [
+          {
+            id: 'pure_fe_cathode',
+            nameZh: '电解纯铁',
+            formula: 'Fe',
+            category: 'REFINED_MATERIAL',
+            compositionPpm: { Fe: 1_000_000 },
+          },
+        ],
+        inputsMg: { hematite_ore: 1_000_000 },
+        outputsMg: { pure_fe_cathode: 699_400 },
+        byproductsMg: { ambient_air_o2: 300_600 },
+        minTempK: 2_000,
+        minPressurePa: 101_325,
+        requiredToleranceUm: 100,
+        activationEnergyJ: 500, // Under-declared! L1 must enforce 3,937,860 J!
+        inventorBotId: 'physicist',
+        discoveredAtEpoch: 140,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+      },
+    });
+    const totalBeforeElectrolysis =
+      BigInt(state.bots['physicist']!.stellarEnergyReserveJ!) +
+      BigInt(state.bots['physicist']!.energyJ);
+    state = applyWorldAction(state, planet, {
+      type: 'CRAFT_RECIPE',
+      botId: 'physicist',
+      blueprintId: 'underpriced_oxide_electrolysis',
+      facilityId: 'arc_cell',
+      batchCount: 1,
+    });
+    const totalAfterElectrolysis =
+      BigInt(state.bots['physicist']!.stellarEnergyReserveJ!) +
+      BigInt(state.bots['physicist']!.energyJ);
+    assert.equal(totalBeforeElectrolysis - totalAfterElectrolysis, 3_937_860n);
   });
 });

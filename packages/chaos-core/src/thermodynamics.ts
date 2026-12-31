@@ -95,6 +95,7 @@ export function verifyProcessEnvelope(
   recipe: RecipeBlueprint,
   facility: ProcessEnvelope,
   energyProvidedJ: number,
+  totalCycleEnergyJ?: number,
 ): EnvelopeCheckResult {
   if (facility.maxTempK < recipe.minTempK) {
     return {
@@ -120,10 +121,12 @@ export function verifyProcessEnvelope(
       reason: `Activation energy deficit: provided ${energyProvidedJ} J < required ${recipe.activationEnergyJ} J`,
     };
   }
-  if (recipe.activationEnergyJ > facility.maxBatchEnergyJ) {
+  const checkedThroughputJ =
+    totalCycleEnergyJ !== undefined ? totalCycleEnergyJ : recipe.activationEnergyJ;
+  if (checkedThroughputJ > facility.maxBatchEnergyJ) {
     return {
       valid: false,
-      reason: `Energy scale circuit-breaker tripped: recipe activation energy (${recipe.activationEnergyJ} J) exceeds facility thermal throughput limit (${facility.maxBatchEnergyJ} J)`,
+      reason: `Energy scale circuit-breaker tripped: cycle thermal energy (${checkedThroughputJ} J) exceeds facility thermal throughput limit (${facility.maxBatchEnergyJ} J)`,
     };
   }
   return { valid: true };

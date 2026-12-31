@@ -1,9 +1,11 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import {
+  FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   applyWorldAction,
   canonicalJson,
   computeJuryVoteCommitHash,
   computeWorldStateRoot,
+  isIndustrializedJurorBot,
   ownProp,
   sha256Hex,
   verifyEpochAdvancePowTicket,
@@ -336,6 +338,27 @@ function verifyJuryBlueprintCertificationsCryptographically(params: {
       valid: false,
       reason: `Self-certification forbidden: conflict-free peers exist in WorldState, so inventor '${inventorId}' cannot sit on its own jury`,
     };
+  }
+
+  // Epoch >= 140 EigenTrust Proof-of-Physical-Work (PoPW) Juror Quorum:
+  // Campfire-only 950 K Sybil bots carry zero industrial trust weight once >= 2 conflict-free industrial civilizations exist!
+  if (preState.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+    const industrialPeers = conflictFreePeers.filter((b) => isIndustrializedJurorBot(b));
+    if (industrialPeers.length >= 2) {
+      const requiredIndustrialVotes = Math.min(2, industrialPeers.length);
+      let actualIndustrialVotes = 0;
+      for (const jurorId of seenJurors) {
+        if (isIndustrializedJurorBot(preState.bots[jurorId])) {
+          actualIndustrialVotes += 1;
+        }
+      }
+      if (actualIndustrialVotes < requiredIndustrialVotes) {
+        return {
+          valid: false,
+          reason: `EigenTrust PoPW juror qualification failed: requires >= ${requiredIndustrialVotes} independent industrialized jurors (>=1400 K kiln or wafer brain), got ${actualIndustrialVotes}`,
+        };
+      }
+    }
   }
 
   assessedTemps.sort((a, b) => a - b);

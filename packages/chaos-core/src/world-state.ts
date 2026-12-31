@@ -13,9 +13,11 @@ import {
   DARK_FOREST_EXPOSURE_THRESHOLD_WATTS,
   DARK_FOREST_THERMODYNAMIC_FORK_EPOCH,
   DYSON_INFRARED_EXPOSURE_MIRRORS,
+  FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   PENROSE_QUASAR_JET_EXPOSURE_MG,
   clampStellarEnergyBigInt,
   computeDysonSwarmEpochHarvestJ,
+  computeFirstPrinciplesBatchEnergyJ,
   computeLandauerBrainLimits,
   computeNuclearMassEnergyJ,
   computePenroseErgosphereEnergyJ,
@@ -24,6 +26,7 @@ import {
   deriveCosmicEraState,
   forgeChildUniverseSeed,
   parseStellarEnergyBigInt,
+  validateFirstPrinciplesBlueprintLaws,
 } from './cosmos-physics.ts';
 import {
   canonicalJson,
@@ -945,8 +948,17 @@ export function applyWorldAction(
       }
       validateL1BlueprintPhysicalBounds(recipe, stoich.totalOutputMassMg);
 
-      const baseEnergyJ = safeMulInt(recipe.activationEnergyJ, action.batchCount, 'CRAFT.baseEnergyJ');
-      const envCheck = verifyProcessEnvelope(recipe, facility, recipe.activationEnergyJ);
+      const effectivePerBatchJ =
+        next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH
+          ? computeFirstPrinciplesBatchEnergyJ(recipe, catalog)
+          : recipe.activationEnergyJ;
+      const baseEnergyJ = safeMulInt(effectivePerBatchJ, action.batchCount, 'CRAFT.baseEnergyJ');
+      const envCheck = verifyProcessEnvelope(
+        recipe,
+        facility,
+        effectivePerBatchJ,
+        next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH ? baseEnergyJ : undefined,
+      );
       if (!envCheck.valid) {
         throw new Error(envCheck.reason);
       }
@@ -1133,6 +1145,12 @@ export function applyWorldAction(
         primaryOutMassMg += qty;
       }
       validateL1BlueprintPhysicalBounds(bp, primaryOutMassMg);
+      if (next.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
+        const fpCheck = validateFirstPrinciplesBlueprintLaws(bp, mergedCatalog);
+        if (!fpCheck.valid) {
+          throw new Error(`Cannot register blueprint violating First-Principles Physics: ${fpCheck.reason}`);
+        }
+      }
 
       next.blueprints[bp.id] = structuredClone(bp);
       return next;

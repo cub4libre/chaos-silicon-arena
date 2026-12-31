@@ -1,8 +1,10 @@
 import {
+  FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   applyWorldAction,
   canonicalJson,
   computeCanonicalReactionFingerprint,
   computeWorldStateRoot,
+  isIndustrializedJurorBot,
   ownProp,
   sha256Hex,
 } from '../../chaos-core/src/index.ts';
@@ -167,17 +169,15 @@ export class DistributedLedgerCoordinator {
     let outcomeError: unknown = null;
     this.mutationQueue = this.mutationQueue.then(async () => {
       try {
-        if (
-          params.forceRealign
-            ? params.snapshotSeq < this.seq
-            : params.snapshotSeq <= this.seq
-        ) {
+        if (!params.forceRealign && params.snapshotSeq <= this.seq) {
           return;
         }
         this.state = structuredClone(params.snapshotState);
         this.seq = params.snapshotSeq;
         this.unresolvedForkDetections = 0;
-        this.maxObservedRemoteSeq = Math.max(this.maxObservedRemoteSeq, this.seq);
+        this.maxObservedRemoteSeq = params.forceRealign
+          ? this.seq
+          : Math.max(this.maxObservedRemoteSeq, this.seq);
         this.undoRing.length = 0;
         this.walEntries = [];
         for (const [k, v] of Object.entries(params.pubKeyDirectory)) {
@@ -897,11 +897,16 @@ export class DistributedJuryCoordinator {
       return false;
     }
 
-    const candidates = [...new Set(params.onlineBotIds)].filter(
+    const rawCandidates = [...new Set(params.onlineBotIds)].filter(
       (id) =>
         id !== params.proposal.proposerBotId &&
         !this.tradeGraph.hasConflictOfInterest(params.proposal.proposerBotId, id),
     );
+    const industrialCandidates =
+      state.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH - 1
+        ? rawCandidates.filter((id) => isIndustrializedJurorBot(state.bots[id]))
+        : [];
+    const candidates = industrialCandidates.length >= 2 ? industrialCandidates : rawCandidates;
 
     let panelBotIds: string[];
     if (candidates.length >= 1) {
@@ -919,9 +924,14 @@ export class DistributedJuryCoordinator {
       panelBotIds = [params.proposal.proposerBotId];
     }
 
-    // Pre-validate locally via L1 Stoichiometry + Prompt-Injection Sandbox before broadcasting
+    // Pre-validate locally via L1 Stoichiometry + First-Principles + Prompt-Injection Sandbox before broadcasting
     try {
-      new BlindPhysicsJurySession(params.proposal, panelBotIds, state.customMaterials);
+      new BlindPhysicsJurySession(
+        params.proposal,
+        panelBotIds,
+        state.customMaterials,
+        state.epoch,
+      );
     } catch {
       return false;
     }
@@ -1007,6 +1017,7 @@ export class DistributedJuryCoordinator {
         payload.proposal,
         payload.panelBotIds,
         state.customMaterials,
+        state.epoch,
       );
     } catch {
       return;

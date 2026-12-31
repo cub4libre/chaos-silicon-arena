@@ -1,8 +1,10 @@
 import {
+  FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   computeJuryVoteCommitHash,
   getEffectiveMaterialCatalog,
   sha256Hex,
   validateDynamicMaterialSpec,
+  validateFirstPrinciplesBlueprintLaws,
   verifyStoichiometricConservation,
 } from '../../chaos-core/src/index.ts';
 import type {
@@ -108,6 +110,7 @@ export class BlindPhysicsJurySession {
     proposal: InventionProposal,
     panelBotIds: string[],
     existingCustomMaterials?: Record<string, MaterialSpec>,
+    currentEpoch?: number,
   ) {
     // 1. Prompt-Injection & Physical Bounds Sandbox Gate
     const extraMatText = (proposal.newMaterials ?? [])
@@ -147,6 +150,39 @@ export class BlindPhysicsJurySession {
     );
     if (!stoich.valid) {
       throw new Error(`Proposal rejected at L1 Conservation Law: ${stoich.reason}`);
+    }
+
+    // 4. Pre-validate First-Principles Materials & Astrodynamics Bounds 1 epoch ahead of fork activation
+    if (
+      currentEpoch !== undefined &&
+      currentEpoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH - 1
+    ) {
+      const candidateBp: RecipeBlueprint = {
+        id: proposal.id,
+        nameZh: proposal.nameZh,
+        description: proposal.description,
+        inputsMg: proposal.inputsMg,
+        outputsMg: proposal.outputsMg,
+        byproductsMg: proposal.byproductsMg,
+        minTempK: proposal.minTempK,
+        minPressurePa: proposal.minPressurePa,
+        requiredToleranceUm: proposal.requiredToleranceUm,
+        activationEnergyJ: proposal.activationEnergyJ,
+        inventorBotId: proposal.proposerBotId,
+        discoveredAtEpoch: currentEpoch,
+        visibility: 'OPEN_PATENT',
+        royaltyPermille: 0,
+        newMaterials: proposal.newMaterials,
+        grantsFacility: proposal.grantsFacility,
+        grantsTransportFrictionMilli: proposal.grantsTransportFrictionMilli,
+        grantsOceanNavigation: proposal.grantsOceanNavigation,
+        grantsRadioRangeKm: proposal.grantsRadioRangeKm,
+        grantsOrbitalLaunch: proposal.grantsOrbitalLaunch,
+      };
+      const fpCheck = validateFirstPrinciplesBlueprintLaws(candidateBp, candidateCatalog);
+      if (!fpCheck.valid) {
+        throw new Error(`Proposal rejected at First-Principles Physics Gate: ${fpCheck.reason}`);
+      }
     }
 
     this.proposal = structuredClone(proposal);
