@@ -52,6 +52,18 @@ export const FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH = 141;
 export const ENDGAME_ASTROPHYSICS_FORK_EPOCH = 300;
 
 /**
+ * Out-of-Band Protocol Fork-ID & Monotonic Build Descriptor
+ * - Grounded in Buterin, Szilágyi & Beregszaszi (2019), Ethereum EIP-2124 ("Fork identifier for chain compatibility checks"),
+ *   and Lamport (1978, Commun. ACM 21(7), 558-565) logical monotonic build ordering (`CHAOS_PROTOCOL_BUILD_SEQ`).
+ * - Purely informational HUD/health telemetry: NEVER enters `WorldState` or `computeWorldStateRoot` (100% state-root invariant).
+ */
+export const CHAOS_PROTOCOL_RELEASE_TAG = 'v1.0.0';
+export const CHAOS_PROTOCOL_BUILD_SEQ = 30002;
+export const CHAOS_LATEST_FORK_EPOCH = ENDGAME_ASTROPHYSICS_FORK_EPOCH;
+export const CHAOS_OFFICIAL_RELEASE_URL =
+  'https://github.com/cub4libre/chaos-silicon-arena/releases/tag/v1.0.0';
+
+/**
  * Schwinger (1949) Superconducting Magnetic-Confinement Zero-Loss Threshold:
  * Reserves up to 1 Yottajoule (10^24 J, matching Matrioshka Child-Universe ignition singularity capacity)
  * can be stored in solid-state superconducting coils with zero relativistic synchrotron loss.

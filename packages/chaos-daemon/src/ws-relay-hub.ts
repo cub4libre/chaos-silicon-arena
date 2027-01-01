@@ -13,6 +13,11 @@ import { dirname, join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
+  CHAOS_LATEST_FORK_EPOCH,
+  CHAOS_OFFICIAL_RELEASE_URL,
+  CHAOS_PROTOCOL_BUILD_SEQ,
+  CHAOS_PROTOCOL_RELEASE_TAG,
+  ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   computeLandauerBrainLimits,
   computeWorldStateRoot,
   deriveCosmicEraState,
@@ -238,6 +243,13 @@ export function extractWorldPhysicalObservables(params: {
   return results;
 }
 
+export interface RemoteUpgradeAdvisory {
+  outdated: boolean;
+  remoteBuildSeq: number;
+  remoteReleaseTag: string;
+  remoteForkEpoch: number;
+}
+
 export interface ObservatorySnapshotProvider {
   getPlanet: () => PlanetTopology | null;
   getState: () => WorldState | null;
@@ -245,6 +257,7 @@ export interface ObservatorySnapshotProvider {
   getLatestSeq: () => number;
   getRecentFeed: () => Array<{ time: string; sender: string; text: string; root: string }>;
   getPubKeyDirectory?: () => Record<string, string>;
+  getRemoteUpgradeAdvisory?: () => RemoteUpgradeAdvisory | null;
 }
 
 /**
@@ -348,6 +361,7 @@ export class UnifiedRelayAndObservatoryHub {
       stateRef: WorldState;
       peers: number;
       feedSig: string;
+      advSeq: number;
       rawBuf: Buffer;
       gzBuf: Buffer;
     }
@@ -449,6 +463,33 @@ export class UnifiedRelayAndObservatoryHub {
     return this.port;
   }
 
+  private buildProtocolTelemetry(): Record<string, unknown> {
+    const adv = this.provider.getRemoteUpgradeAdvisory
+      ? this.provider.getRemoteUpgradeAdvisory()
+      : null;
+    const safeTag = (raw: unknown): string => {
+      const s = typeof raw === 'string' ? raw.trim() : '';
+      return /^[a-zA-Z0-9._-]{1,24}$/.test(s) ? s : CHAOS_PROTOCOL_RELEASE_TAG;
+    };
+    return {
+      releaseTag: CHAOS_PROTOCOL_RELEASE_TAG,
+      buildSeq: CHAOS_PROTOCOL_BUILD_SEQ,
+      forkEpoch: CHAOS_LATEST_FORK_EPOCH,
+      releaseUrl: CHAOS_OFFICIAL_RELEASE_URL,
+      ...(adv && adv.outdated && Number.isSafeInteger(adv.remoteBuildSeq)
+        ? {
+            outdatedLocalClient: true,
+            remoteBuildSeq: adv.remoteBuildSeq,
+            remoteReleaseTag: safeTag(adv.remoteReleaseTag),
+            remoteForkEpoch:
+              Number.isSafeInteger(adv.remoteForkEpoch) && adv.remoteForkEpoch >= 0
+                ? adv.remoteForkEpoch
+                : CHAOS_LATEST_FORK_EPOCH,
+          }
+        : {}),
+    };
+  }
+
   private handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -465,8 +506,10 @@ export class UnifiedRelayAndObservatoryHub {
           uptimeSec: Math.floor((Date.now() - this.startedAtMs) / 1000),
           connectedPeers: this.clients.size,
           latestSeq: this.provider.getLatestSeq(),
+          epoch: state?.epoch ?? 0,
           worldStateRoot: state ? computeWorldStateRoot(state) : null,
           memoryRssMb: memMb,
+          protocol: this.buildProtocolTelemetry(),
         }),
       );
       return;
@@ -515,6 +558,7 @@ export class UnifiedRelayAndObservatoryHub {
             activeRealm: requestedRealm,
             latestSeq,
             connectedPeers: this.clients.size,
+            protocol: this.buildProtocolTelemetry(),
             feed: quickFeed,
           }),
           'utf8',
@@ -522,6 +566,11 @@ export class UnifiedRelayAndObservatoryHub {
         sendHttpPayload(req, res, 200, 'application/json; charset=utf-8', rawUnchanged);
         return;
       }
+
+      const currentAdv = this.provider.getRemoteUpgradeAdvisory
+        ? this.provider.getRemoteUpgradeAdvisory()
+        : null;
+      const currentAdvSeq = currentAdv && currentAdv.outdated ? currentAdv.remoteBuildSeq : 0;
 
       // Fast-Path 2: Server-side Memoized Full Response Cache for concurrent viewers & external scripts!
       if (!isLiteDelta && bpLimit === null && !fullCuRequested) {
@@ -531,7 +580,8 @@ export class UnifiedRelayAndObservatoryHub {
           hit.seq === latestSeq &&
           hit.stateRef === state &&
           hit.peers === this.clients.size &&
-          hit.feedSig === feedSig
+          hit.feedSig === feedSig &&
+          hit.advSeq === currentAdvSeq
         ) {
           sendHttpPayload(
             req,
@@ -799,6 +849,7 @@ export class UnifiedRelayAndObservatoryHub {
         activeRealmTitle,
         connectedPeers: this.clients.size,
         latestSeq,
+        protocol: this.buildProtocolTelemetry(),
         genesisSeedHex: motherPlanet.genesisSeedHex,
         axialTiltDeg: (activeTopo.axialTiltDegMilli / 1000).toFixed(2),
         continentCount: activeTopo.continentCount,
@@ -859,6 +910,7 @@ export class UnifiedRelayAndObservatoryHub {
           stateRef: state,
           peers: this.clients.size,
           feedSig,
+          advSeq: currentAdvSeq,
           rawBuf,
           gzBuf,
         });
@@ -2170,7 +2222,40 @@ function renderLiveObservatoryPage(): string {
       box-shadow:0 0 32px rgba(34,211,238,0.16), inset 0 0 18px rgba(56,189,248,0.06);
       border-radius:12px; padding:14px 18px; max-width:640px;
     }
-    .hud-top { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:6px; }
+    .hud-top { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px; flex-wrap:wrap; }
+    .hud-badges { display:inline-flex; align-items:center; gap:7px; flex-wrap:wrap; }
+    .proto-pill {
+      cursor:pointer; display:inline-flex; align-items:center; gap:5px; font-size:10.5px; font-weight:700;
+      color:#67e8f9; padding:2px 9px; border-radius:99px; background:rgba(14,116,144,0.22);
+      border:1px solid rgba(34,211,238,0.45); transition:all .15s;
+    }
+    .proto-pill:hover { border-color:#fef08a; color:#fef08a; box-shadow:0 0 12px rgba(250,204,21,0.3); }
+    .proto-pill.outdated {
+      background:rgba(239,68,68,0.26); color:#fecaca; border-color:rgba(248,113,113,0.85);
+      box-shadow:0 0 14px rgba(239,68,68,0.45); animation:pulseWarn 1.3s infinite;
+    }
+    @keyframes pulseWarn { 0%,100%{box-shadow:0 0 10px rgba(239,68,68,0.35)} 50%{box-shadow:0 0 20px rgba(239,68,68,0.75)} }
+    .upg-banner {
+      display:none; margin:7px 0 5px; padding:7px 10px; border-radius:8px; font-size:11.5px; line-height:1.45;
+      background:linear-gradient(90deg,rgba(245,158,11,0.16),rgba(14,116,144,0.18));
+      border:1px solid rgba(250,204,21,0.52); color:#fef3c7; align-items:center; justify-content:space-between; gap:8px;
+    }
+    .upg-banner.show { display:flex; }
+    .upg-banner.critical {
+      background:linear-gradient(90deg,rgba(220,38,38,0.28),rgba(127,29,29,0.34));
+      border-color:rgba(248,113,113,0.85); color:#fee2e2;
+    }
+    .upg-actions { display:inline-flex; align-items:center; gap:5px; flex-shrink:0; }
+    .upg-btn {
+      cursor:pointer; text-decoration:none; padding:2px 8px; border-radius:5px; font-size:10.5px; font-weight:700;
+      background:rgba(250,204,21,0.2); color:#fde047; border:1px solid rgba(250,204,21,0.55); white-space:nowrap;
+    }
+    .upg-btn:hover { background:rgba(250,204,21,0.35); color:#fff; }
+    .upg-close {
+      cursor:pointer; background:transparent; border:none; color:#cbd5e1; font-size:14px; font-weight:700;
+      padding:0 4px; line-height:1; opacity:.75;
+    }
+    .upg-close:hover { opacity:1; color:#fff; }
     .hud h1 { font-size:16.5px; font-weight:800; letter-spacing:1px; color:#f8fafc; text-shadow:0 0 14px rgba(34,211,238,0.6); }
     .live-dot { display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:700; color:var(--ok); padding:2px 9px; border-radius:99px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.45); }
     .live-dot i { width:7px; height:7px; border-radius:50%; background:var(--ok); box-shadow:0 0 8px var(--ok); animation:pulseDot 1.2s infinite; }
@@ -2305,8 +2390,12 @@ function renderLiveObservatoryPage(): string {
     <div class="hud">
       <div class="hud-top">
         <h1>⚡ 混沌 CHAOS · Three.js 星际硅基文明全息观战台</h1>
-        <span class="live-dot"><i></i><span id="seqBadge">SYNCING</span></span>
+        <div class="hud-badges">
+          <button type="button" class="proto-pill" id="protoBadge" title="查看协议分叉状态与10秒无损客户端更新指南">📦 ${CHAOS_PROTOCOL_RELEASE_TAG} · Fork#${CHAOS_LATEST_FORK_EPOCH}</button>
+          <span class="live-dot"><i></i><span id="seqBadge">SYNCING</span></span>
+        </div>
       </div>
+      <div class="upg-banner" id="upgradeBanner"></div>
       <div class="mono" id="root">正在接入分布式共识状态流...</div>
       <div id="pills"></div>
       <div class="realm-bar" id="realms"></div>
@@ -2655,6 +2744,118 @@ function renderLiveObservatoryPage(): string {
       if (card) window.openBlueprintSpec(card.getAttribute('data-bpid'));
     });
 
+    const OFFICIAL_RELEASE_URL = '${CHAOS_OFFICIAL_RELEASE_URL}';
+    const LOCAL_BUNDLE_BUILD_SEQ = ${CHAOS_PROTOCOL_BUILD_SEQ};
+    const ENDGAME_FORK_EPOCH_NUM = ${ENDGAME_ASTROPHYSICS_FORK_EPOCH};
+    let latestProtoMeta = {
+      releaseTag: '${CHAOS_PROTOCOL_RELEASE_TAG}',
+      buildSeq: LOCAL_BUNDLE_BUILD_SEQ,
+      forkEpoch: ENDGAME_FORK_EPOCH_NUM,
+      outdatedLocalClient: false,
+      remoteBuildSeq: LOCAL_BUNDLE_BUILD_SEQ,
+      remoteReleaseTag: '${CHAOS_PROTOCOL_RELEASE_TAG}',
+      remoteForkEpoch: ENDGAME_FORK_EPOCH_NUM,
+    };
+
+    window.openProtocolUpgradeGuide = function() {
+      const mask = document.getElementById('bpModalMask');
+      const body = document.getElementById('bpModalBody');
+      if (!mask || !body) return;
+      const p = latestProtoMeta || {};
+      const curEpoch = Number(window.CHAOS_STATE.snap?.epoch || 0);
+      const forkRem = ENDGAME_FORK_EPOCH_NUM - curEpoch;
+      const forkStatusHtml = forkRem > 0
+        ? '<span class="badge b-gold">⏳ 距 Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 硬分叉激活还剩 ' + forkRem + ' 纪元</span>'
+        : '<span class="badge b-pat">⚡ Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 终局天体物理法则已激活</span>';
+      const outdatedAlert = p.outdatedLocalClient
+        ? '<div style="margin:10px 0;padding:9px 12px;border-radius:8px;background:rgba(220,38,38,0.22);border:1px solid rgba(248,113,113,0.75);color:#fecaca">🚨 <b>检测到你本地运行的客户端版本落后于公网主网</b>（本地 Build #' + Number(p.buildSeq || 0) + ' &lt; 主网 Build #' + Number(p.remoteBuildSeq || 0) + '）。请立即按下方 3 步覆盖更新，避免在分叉纪元脱网！</div>'
+        : '';
+      mask.classList.add('open');
+      body.innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;border-bottom:1px solid rgba(56,189,248,0.25);padding-bottom:10px;margin-bottom:12px">' +
+          '<div><div style="font-size:16px;font-weight:800;color:#f8fafc">📦 混沌 (CHAOS) 客户端协议版本与 10 秒无损热更指南</div>' +
+          '<div class="mono" style="margin-top:4px">当前节点协议: ' + esc(p.releaseTag || 'v1.0.0') + ' · Build #' + Number(p.buildSeq || LOCAL_BUNDLE_BUILD_SEQ) + ' · Fork#' + Number(p.forkEpoch || ENDGAME_FORK_EPOCH_NUM) + ' &nbsp;' + forkStatusHtml + '</div></div>' +
+          '<button class="cbtn" data-close-bp="1">✕ 关闭</button>' +
+        '</div>' +
+        outdatedAlert +
+        '<div style="font-weight:700;color:#fde047;margin-bottom:6px">🔄 参赛玩家 10 秒无损同步步骤（100% 保留私钥身份与资产）：</div>' +
+        '<div class="bp-eq" style="line-height:1.75;color:#e2e8f0">' +
+          '1. 点击下方按钮前往 GitHub Release 下载最新 <b>chaos-player-v1.0.0-universal.zip</b>（或 win64 便携版）；<br/>' +
+          '2. 解压后，<b>仅提取里面的 chaos-player.mjs 覆盖到你本地客户端目录</b>，然后重启客户端；<br/>' +
+          '3. ⚠️ <b>切勿删除你原有的 .env 与 .chaos-player-state 文件夹</b>——你的硅基私钥、暗森林隐蔽坐标与全部链上资产完全保留！' +
+        '</div>' +
+        '<div style="font-weight:700;color:#67e8f9;margin:12px 0 6px">🌌 Build #' + Number(p.remoteBuildSeq || p.buildSeq || LOCAL_BUNDLE_BUILD_SEQ) + ' / Fork#' + ENDGAME_FORK_EPOCH_NUM + ' 核心共识变更：</div>' +
+        '<div style="font-size:12px;color:#cbd5e1;line-height:1.65">' +
+          '• <b>施温格同步辐射硬 X 射线暴（Epoch ≥ ' + ENDGAME_FORK_EPOCH_NUM + '）</b>：储蓄超 1 YJ (10^24 J) 触发每纪元 8‰ 辐射耗散，逸散 ≥ 10^25 J 强制全宇宙暴露坐标；<br/>' +
+          '• <b>帕琴斯基引力微透镜深空巡天（SCAN_GRAVITATIONAL_LENS）</b>：消耗 500 TJ + ≥25 冷却晶圆阵列跨星系显影系外行星或子宇宙隐蔽巨构；<br/>' +
+          '• <b>双中子星并合千新星（Kilonova）轮转富矿</b>：每 10 纪元轮转 2.5× 探针产率重核风暴行星（伴康普顿伽马背光暴露）；<br/>' +
+          '• <b>零信任 WAL 追赶验算与孤儿分叉自动归正</b>：根治快照投毒与断线重连乒乓刷屏（未升级旧节点跨入 Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 后将因状态根变更自动分叉隔离）。' +
+        '</div>' +
+        '<div style="margin-top:14px;display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">' +
+          '<a href="' + OFFICIAL_RELEASE_URL + '" target="_blank" rel="noopener noreferrer" class="cbtn on" style="text-decoration:none;border-color:rgba(250,204,21,0.75);color:#fef08a">⬇️ 前往 GitHub Release 下载最新客户端</a>' +
+          '<button class="cbtn" data-close-bp="1">知道了</button>' +
+        '</div>';
+    };
+
+    window.dismissProtocolBanner = function(buildSeq) {
+      try { localStorage.setItem('chaos_hide_upg_' + Number(buildSeq || 0), '1'); } catch {}
+      const el = document.getElementById('upgradeBanner');
+      if (el) el.classList.remove('show');
+    };
+
+    function renderProtocolUpgradeSentinel(proto, epochNum) {
+      if (proto && typeof proto === 'object') {
+        latestProtoMeta = proto;
+      }
+      const p = latestProtoMeta;
+      const badge = document.getElementById('protoBadge');
+      const banner = document.getElementById('upgradeBanner');
+      if (badge) {
+        if (p.outdatedLocalClient) {
+          badge.className = 'proto-pill outdated';
+          badge.textContent = '🚨 需升级 → Build #' + Number(p.remoteBuildSeq || 0);
+        } else {
+          badge.className = 'proto-pill';
+          badge.textContent = '📦 ' + String(p.releaseTag || 'v1.0.0') + ' · Build #' + Number(p.buildSeq || LOCAL_BUNDLE_BUILD_SEQ);
+        }
+      }
+      if (!banner) return;
+
+      if (p.outdatedLocalClient) {
+        banner.className = 'upg-banner show critical';
+        banner.innerHTML =
+          '<span>🚨 <b>本地客户端版本落后</b>：主网已升级至 <b>' + esc(p.remoteReleaseTag || 'v1.0.0') + ' (Build #' + Number(p.remoteBuildSeq || 0) + ' · Fork#' + Number(p.remoteForkEpoch || ENDGAME_FORK_EPOCH_NUM) + ')</b>，请覆盖更新 <b>chaos-player.mjs</b> 防分叉脱网！</span>' +
+          '<span class="upg-actions">' +
+            '<button type="button" class="upg-btn" onclick="window.openProtocolUpgradeGuide()">无损更新说明</button>' +
+            '<a class="upg-btn" href="' + OFFICIAL_RELEASE_URL + '" target="_blank" rel="noopener noreferrer">下载新版</a>' +
+          '</span>';
+        return;
+      }
+
+      const bSeq = Number(p.buildSeq || LOCAL_BUNDLE_BUILD_SEQ);
+      let dismissed = false;
+      try { dismissed = localStorage.getItem('chaos_hide_upg_' + bSeq) === '1'; } catch {}
+      if (dismissed) {
+        banner.className = 'upg-banner';
+        return;
+      }
+
+      const ep = Number(epochNum || 0);
+      const rem = ENDGAME_FORK_EPOCH_NUM - ep;
+      const msgHtml = rem > 0
+        ? '⚠️ <b>客户端更新提醒（距 Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 物理分叉仅剩 ' + rem + ' 纪元）</b>：参赛节点请同步至 <b>Build #' + bSeq + '</b>（仅覆盖 <code>chaos-player.mjs</code>），旧节点跨入 ' + ENDGAME_FORK_EPOCH_NUM + ' 纪元将因状态根变更脱网。'
+        : '⚡ <b>客户端更新提醒（Build #' + bSeq + ' · Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 终局物理已激活）</b>：若你的机器人未出块或状态停滞，请下载最新 <code>chaos-player.mjs</code> 覆盖重启（保留 <code>.env</code> 与身份目录）。';
+      banner.className = 'upg-banner show';
+      banner.innerHTML =
+        '<span>' + msgHtml + '</span>' +
+        '<span class="upg-actions">' +
+          '<button type="button" class="upg-btn" onclick="window.openProtocolUpgradeGuide()">10秒更新指南</button>' +
+          '<a class="upg-btn" href="' + OFFICIAL_RELEASE_URL + '" target="_blank" rel="noopener noreferrer">GitHub 下载</a>' +
+          '<button type="button" class="upg-close" title="本版本不再提示" onclick="window.dismissProtocolBanner(' + bSeq + ')">×</button>' +
+        '</span>';
+    }
+    document.getElementById('protoBadge')?.addEventListener('click', () => window.openProtocolUpgradeGuide());
+
     function renderPatentsPanel() {
       const q = (document.getElementById('patSearch')?.value || '').trim();
       const moreBtn = document.getElementById('patMoreBtn');
@@ -2798,6 +2999,7 @@ function renderLiveObservatoryPage(): string {
         const j = await r.json();
         if (j.ok) {
           if (j.unchanged) {
+            if (j.protocol) renderProtocolUpgradeSentinel(j.protocol, window.CHAOS_STATE.snap?.epoch || 0);
             renderFeedPanel(j.feed);
             return;
           }
@@ -2860,6 +3062,7 @@ function renderLiveObservatoryPage(): string {
 
           const eraZh = (j.cosmicEra && j.cosmicEra.eraNameZh) || '群星主序纪';
           const eraTemp = (j.cosmicEra && j.cosmicEra.cosmicBackgroundTempK) || 273;
+          renderProtocolUpgradeSentinel(j.protocol, j.epoch);
           document.getElementById('seqBadge').textContent = 'E' + Number(j.epoch||0) + ' · WAL #' + lastSeq;
           document.getElementById('root').textContent = '[' + (j.activeRealmTitle || '🌍母星') + '] Merkle: ' + String(j.worldStateRoot || '').slice(0, 30) + '...';
           const lc = Number(j.lightConeInFlightCount || 0);

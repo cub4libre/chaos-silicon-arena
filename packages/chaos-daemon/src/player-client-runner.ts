@@ -1,6 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  CHAOS_LATEST_FORK_EPOCH,
+  CHAOS_OFFICIAL_RELEASE_URL,
+  CHAOS_PROTOCOL_BUILD_SEQ,
+  CHAOS_PROTOCOL_RELEASE_TAG,
   ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   computeFirstPrinciplesBatchEnergyJ,
@@ -58,6 +62,7 @@ import { TonChainRegistryBridge } from './ton-chain-bridge.ts';
 import { CrashSafeWalStore } from './wal-store.ts';
 import type { WalEntry } from './wal-store.ts';
 import { UnifiedRelayAndObservatoryHub } from './ws-relay-hub.ts';
+import type { RemoteUpgradeAdvisory } from './ws-relay-hub.ts';
 
 interface LocationHopEntry {
   hexId: number;
@@ -252,6 +257,9 @@ export async function startPlayerClientNode(opts?: {
   });
 
   let localHub: UnifiedRelayAndObservatoryHub | null = null;
+  let remoteUpgradeAdvisory: RemoteUpgradeAdvisory | null = null;
+  let lastProtocolUpgradeCheckAtMs = 0;
+  let lastProtocolUpgradeLogAtMs = 0;
   const broadcastAll = <TPayload>(topic: P2pTopic, payload: TPayload): P2pGossipEnvelope<TPayload> => {
     const env = p2p.broadcast(topic, payload);
     if (localHub) {
@@ -317,6 +325,7 @@ export async function startPlayerClientNode(opts?: {
           getLatestSeq: () => ledger.getSeq(),
           getRecentFeed: () => recentFeed,
           getPubKeyDirectory: () => Object.fromEntries(pubKeys.entries()),
+          getRemoteUpgradeAdvisory: () => remoteUpgradeAdvisory,
         },
       });
       const boundPort = await localHub.start(true);
@@ -932,6 +941,72 @@ export async function startPlayerClientNode(opts?: {
       return null;
     } catch {
       return null;
+    }
+  };
+
+  /**
+   * Out-of-Band EIP-2124 Fork & Build Drift Sentinel:
+   * Periodically queries `primaryOrigin/health` so headless or local-3D-only players immediately see
+   * an upgrade notice whenever the Mainnet advances to a newer `CHAOS_PROTOCOL_BUILD_SEQ`.
+   * Strict input sanitization prevents untrusted ANSI escape or HTML/URL injection.
+   */
+  const checkPrimaryProtocolUpgrade = async (forceCheck = false): Promise<void> => {
+    const nowMs = Date.now();
+    if (!forceCheck && nowMs - lastProtocolUpgradeCheckAtMs < 5 * 60 * 1_000) return;
+    lastProtocolUpgradeCheckAtMs = nowMs;
+    const primaryOrigin = deriveHttpOriginFromWsUrl(cfg.primaryHubWsUrl);
+    if (!primaryOrigin) return;
+    try {
+      const resp = await fetch(`${primaryOrigin}/health`, {
+        signal: AbortSignal.timeout(3_500),
+      });
+      if (!resp.ok) return;
+      const body = (await resp.json()) as {
+        ok?: boolean;
+        protocol?: {
+          buildSeq?: unknown;
+          releaseTag?: unknown;
+          forkEpoch?: unknown;
+        };
+      };
+      const proto = body?.protocol;
+      if (!proto || typeof proto !== 'object') return;
+      const remoteBuildSeq =
+        typeof proto.buildSeq === 'number' &&
+        Number.isSafeInteger(proto.buildSeq) &&
+        proto.buildSeq > 0 &&
+        proto.buildSeq <= 999_999_999
+          ? proto.buildSeq
+          : 0;
+      if (remoteBuildSeq > CHAOS_PROTOCOL_BUILD_SEQ) {
+        const rawTag = typeof proto.releaseTag === 'string' ? proto.releaseTag.trim() : '';
+        const safeReleaseTag = /^[a-zA-Z0-9._-]{1,24}$/.test(rawTag)
+          ? rawTag
+          : CHAOS_PROTOCOL_RELEASE_TAG;
+        const remoteForkEpoch =
+          typeof proto.forkEpoch === 'number' &&
+          Number.isSafeInteger(proto.forkEpoch) &&
+          proto.forkEpoch >= 0 &&
+          proto.forkEpoch <= 10_000_000
+            ? proto.forkEpoch
+            : CHAOS_LATEST_FORK_EPOCH;
+        remoteUpgradeAdvisory = {
+          outdated: true,
+          remoteBuildSeq,
+          remoteReleaseTag: safeReleaseTag,
+          remoteForkEpoch,
+        };
+        if (nowMs - lastProtocolUpgradeLogAtMs >= 15 * 60 * 1_000) {
+          lastProtocolUpgradeLogAtMs = nowMs;
+          console.warn(
+            `[UPGRADE-NOTICE] Mainnet protocol upgraded to ${safeReleaseTag} (Build #${remoteBuildSeq}, Fork Epoch ${remoteForkEpoch}; local Build #${CHAOS_PROTOCOL_BUILD_SEQ}). Replace chaos-player.mjs (keep .env & .chaos-player-state): ${CHAOS_OFFICIAL_RELEASE_URL}`,
+          );
+        }
+      } else if (remoteBuildSeq > 0) {
+        remoteUpgradeAdvisory = null;
+      }
+    } catch {
+      // Never disrupt autonomous P2P/Nostr operation when primary HTTP origin is unreachable
     }
   };
 
@@ -1716,6 +1791,7 @@ export async function startPlayerClientNode(opts?: {
   while (true) {
     try {
       sendSelfHeartbeat();
+      void checkPrimaryProtocolUpgrade();
       const maxPeerSeqNow = Math.max(
         trustedBeaconAnchor?.seq ?? 0,
         council.getMaxObservedPeerSeq(),

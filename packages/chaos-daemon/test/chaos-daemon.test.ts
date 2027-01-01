@@ -3459,6 +3459,12 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
 
       // 5. Even if oldest `.jsonl.gz` cold archive is rotated/deleted later, warm `observatory-analytics.json` MUST preserve citations!
       rmSync(coldGzPath, { force: true });
+      let mockAdv: {
+        outdated: boolean;
+        remoteBuildSeq: number;
+        remoteReleaseTag: string;
+        remoteForkEpoch: number;
+      } | null = null;
       hub2 = new UnifiedRelayAndObservatoryHub({
         port: 29932,
         bindHost: '127.0.0.1',
@@ -3469,6 +3475,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
           getWalEntries: (from) => hotWal.filter((e) => e.seq >= from),
           getLatestSeq: () => 4,
           getRecentFeed: () => [],
+          getRemoteUpgradeAdvisory: () => mockAdv,
         },
       });
       const port2 = await hub2.start(true);
@@ -3595,6 +3602,77 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       assert.equal(walAfter.ok, true);
       assert.equal(walAfter.fromSeq, 4);
       assert.equal(walAfter.entries[0]?.seq, 4);
+
+      // Verify EIP-2124 Protocol Upgrade Sentinel on `/health` & `/api/state` (including cache invalidation & XSS tag sanitization!)
+      assert.ok(obsHtml.includes('id="protoBadge"'));
+      assert.ok(obsHtml.includes('id="upgradeBanner"'));
+      assert.ok(obsHtml.includes('openProtocolUpgradeGuide'));
+
+      const healthBase = (await (
+        await fetch(`http://127.0.0.1:${port2}/health`)
+      ).json()) as {
+        ok: boolean;
+        protocol: {
+          releaseTag: string;
+          buildSeq: number;
+          forkEpoch: number;
+          releaseUrl: string;
+          outdatedLocalClient?: boolean;
+        };
+      };
+      assert.equal(healthBase.ok, true);
+      assert.equal(healthBase.protocol.releaseTag, 'v1.0.0');
+      assert.ok(healthBase.protocol.buildSeq >= 30002);
+      assert.equal(healthBase.protocol.forkEpoch, 300);
+      assert.equal(healthBase.protocol.outdatedLocalClient, undefined);
+
+      // Warm full `/api/state` memoized cache BEFORE toggling `mockAdv`, then flip `mockAdv` with an XSS payload in `remoteReleaseTag`!
+      const warmPreAdv = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/state?realm=mother`)
+      ).json()) as { protocol: { outdatedLocalClient?: boolean } };
+      assert.equal(warmPreAdv.protocol.outdatedLocalClient, undefined);
+
+      mockAdv = {
+        outdated: true,
+        remoteBuildSeq: 99_999,
+        remoteReleaseTag: '<script>evil</script>',
+        remoteForkEpoch: 400,
+      };
+      const postAdvState = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/state?realm=mother`)
+      ).json()) as {
+        protocol: {
+          outdatedLocalClient?: boolean;
+          remoteBuildSeq?: number;
+          remoteReleaseTag?: string;
+          remoteForkEpoch?: number;
+          releaseUrl: string;
+        };
+      };
+      assert.equal(
+        postAdvState.protocol.outdatedLocalClient,
+        true,
+        'Memoized /api/state cache MUST invalidate immediately when remote upgrade advisory activates!',
+      );
+      assert.equal(postAdvState.protocol.remoteBuildSeq, 99_999);
+      assert.equal(
+        postAdvState.protocol.remoteReleaseTag,
+        'v1.0.0',
+        'Untrusted remoteReleaseTag containing HTML/ANSI special chars MUST fall back to clean whitelist tag!',
+      );
+      assert.equal(postAdvState.protocol.remoteForkEpoch, 400);
+      assert.equal(
+        postAdvState.protocol.releaseUrl,
+        'https://github.com/cub4libre/chaos-silicon-arena/releases/tag/v1.0.0',
+      );
+
+      // Also verify `unchanged` delta fast-path carries `protocol`!
+      const unchangedAdv = (await (
+        await fetch(`http://127.0.0.1:${port2}/api/state?realm=mother&lite=1&sinceSeq=4`)
+      ).json()) as { unchanged: boolean; protocol?: { outdatedLocalClient?: boolean; remoteBuildSeq?: number } };
+      assert.equal(unchangedAdv.unchanged, true);
+      assert.equal(unchangedAdv.protocol?.outdatedLocalClient, true);
+      assert.equal(unchangedAdv.protocol?.remoteBuildSeq, 99_999);
     } finally {
       if (hub1) await hub1.close();
       if (hub2) await hub2.close();
