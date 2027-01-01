@@ -300,6 +300,18 @@ export async function runLiveSiliconArena(
 
   const lastHubCatchUpReqByPeer = new Map<string, number>();
   const hubSyncGuardWarnAtMs = new Map<string, number>();
+  const shouldEmitHubSyncGuardWarn = (peerKey: string): boolean => {
+    const nowWarnMs = Date.now();
+    const safeKey = String(peerKey || '__unknown__').slice(0, 96);
+    const prevWarnMs = hubSyncGuardWarnAtMs.get(safeKey) ?? 0;
+    if (nowWarnMs - prevWarnMs < 60_000) return false;
+    if (!hubSyncGuardWarnAtMs.has(safeKey) && hubSyncGuardWarnAtMs.size >= 512) {
+      const oldestKey = hubSyncGuardWarnAtMs.keys().next().value;
+      if (oldestKey !== undefined) hubSyncGuardWarnAtMs.delete(oldestKey);
+    }
+    hubSyncGuardWarnAtMs.set(safeKey, nowWarnMs);
+    return true;
+  };
   const requestHubCatchUp = (
     replyFn: (topic: 'SYNC_REQ', payload: unknown) => void,
     explicitFromSeq?: number,
@@ -314,11 +326,17 @@ export async function runLiveSiliconArena(
       if (oldestPeer !== undefined) lastHubCatchUpReqByPeer.delete(oldestPeer);
     }
     lastHubCatchUpReqByPeer.set(peerKey, nowMs);
+    const curSeq = ledger.getSeq();
     const fromSeq =
       explicitFromSeq !== undefined
         ? Math.max(1, explicitFromSeq)
-        : Math.max(1, ledger.getSeq() - 4);
-    replyFn('SYNC_REQ', { fromSeq });
+        : Math.max(1, curSeq + 1);
+    replyFn('SYNC_REQ', {
+      fromSeq,
+      hubSeq: curSeq,
+      hubRootHex: ledger.getWorldStateRoot(),
+      hubUndoFloorSeq: ledger.getEarliestUndoSeq(),
+    });
   };
 
   publicHub.onEnvelope((env, replyDirect) => {
@@ -432,9 +450,9 @@ export async function runLiveSiliconArena(
           console.log(
             `[HUB-SYNC ] Server caught up +${applied} transition(s) -> seq=${ledger.getSeq()} (root=${ledger.getWorldStateRoot().slice(0, 14)}...)`,
           );
-        }
-        if (ledger.getSeq() < remoteLatest) {
-          requestHubCatchUp(replyDirect, ledger.getSeq() + 1, true);
+          if (ledger.getSeq() < remoteLatest) {
+            requestHubCatchUp(replyDirect, ledger.getSeq() + 1, true, env.senderBotId);
+          }
         }
       });
       return;
@@ -464,10 +482,7 @@ export async function runLiveSiliconArena(
       const curBots = ledger.getState().bots;
       const responderReg = curBots[snap.responderBotId];
       if (!responderReg || responderReg.status === 'SLASHED') {
-        const nowWarnMs = Date.now();
-        const prevWarnMs = hubSyncGuardWarnAtMs.get(snap.responderBotId) ?? 0;
-        if (nowWarnMs - prevWarnMs >= 60_000) {
-          hubSyncGuardWarnAtMs.set(snap.responderBotId, nowWarnMs);
+        if (shouldEmitHubSyncGuardWarn(`unreg:${snap.responderBotId}`)) {
           console.warn(
             `[HUB-SYNC-GUARD] Rejected unattested snapshot from unregistered/slashed responder '${snap.responderBotId}'`,
           );
@@ -475,7 +490,14 @@ export async function runLiveSiliconArena(
         return;
       }
 
-      if (Array.isArray(snap.deltaEntries) && snap.deltaEntries.length > 0) {
+      const firstDeltaSeq =
+        Array.isArray(snap.deltaEntries) &&
+        snap.deltaEntries.length > 0 &&
+        isRecord(snap.deltaEntries[0]) &&
+        typeof snap.deltaEntries[0].seq === 'number'
+          ? snap.deltaEntries[0].seq
+          : Number.POSITIVE_INFINITY;
+      if (Array.isArray(snap.deltaEntries) && snap.deltaEntries.length > 0 && firstDeltaSeq <= curSeq + 1) {
         void ledger.ingestSyncEntries(snap.deltaEntries).then((applied) => {
           if (applied > 0) {
             for (const [bId, bState] of Object.entries(ledger.getState().bots)) {
@@ -485,15 +507,21 @@ export async function runLiveSiliconArena(
             console.log(
               `[HUB-SYNC ] Server caught up +${applied} verified WAL blocks from SNAPSHOT_SYNC_RES -> seq=${ledger.getSeq()}`,
             );
+            if (ledger.getSeq() < snap.snapshotSeq) {
+              requestHubCatchUp(replyDirect, ledger.getSeq() + 1, true, snap.responderBotId);
+            }
           }
         });
         return;
       }
 
-      console.warn(
-        `[HUB-SYNC-GUARD] Blocked unproved SNAPSHOT_SYNC_RES seq=${snap.snapshotSeq} from '${snap.responderBotId}' (server strictly requires verified WAL deltaEntries proof chain)`,
-      );
-      replyDirect('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
+      // Never reply with an immediate unthrottled `SYNC_REQ` on rejected `SNAPSHOT_SYNC_RES`
+      // (eliminates `SYNC_REQ <-> empty-deltaEntries 1.6MB SNAPSHOT_SYNC_RES` tight ping-pong loops!).
+      if (shouldEmitHubSyncGuardWarn(`unproved:${snap.responderBotId}`)) {
+        console.warn(
+          `[HUB-SYNC-GUARD] Blocked unproved SNAPSHOT_SYNC_RES seq=${snap.snapshotSeq} from '${snap.responderBotId}' (server strictly requires verified WAL deltaEntries proof chain)`,
+        );
+      }
       return;
     }
 

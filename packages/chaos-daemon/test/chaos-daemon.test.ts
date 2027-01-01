@@ -2353,6 +2353,124 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       assert.equal(qRes.worldStateRootHex, 'aa'.repeat(32));
       assert.equal(qRes.eligibleRegisteredCount, 2);
 
+      // 4d. Orphaned Ahead-Of-Server Branch Realignment & Zero Ping-Pong Flood Regression:
+      // Simulate the exact failure where a player node advanced offline (+6 blocks) and snapshot-compacted
+      // so it lacks intermediate WAL blocks (`serverSeq + 1 .. serverSeq + 4`), leaving only orphaned tail WAL lines.
+      // Verify:
+      //   (i) Upgraded player client emits ZERO unproved `SNAPSHOT_SYNC_RES` packets (`0` `[HUB-SYNC-GUARD]` warnings!);
+      //  (ii) Player client automatically realigns back onto PRIMARY_HUB's canonical state, wipes stale higher-seq
+      //       disk WAL lines (`corruptedLinesSkipped === 0`), and converges 100% with server `WorldStateRoot`;
+      // (iii) Even if a raw malicious script floods 5 unproved `SNAPSHOT_SYNC_RES` frames, server logs at most 1 warning
+      //       per 60s and NEVER echoes unthrottled `SYNC_REQ` back!
+      const orphanBaseRec = new CrashSafeWalStore(playerStateDir).recover(planet, seed.preImageHashHex);
+      const orphanLedger = new DistributedLedgerCoordinator({
+        planet,
+        initialState: orphanBaseRec.state,
+        initialSeq: orphanBaseRec.latestSeq,
+        initialWalEntries: orphanBaseRec.transitions,
+        pubKeys: new Map(orphanBaseRec.pubKeyDirectory),
+        walStore: plyStore,
+        broadcastFn: () => {},
+      });
+      for (let i = 0; i < 6; i++) {
+        await orphanLedger.commitLocalAction(plyIdentity, {
+          type: 'TICK_SOLAR_HARVEST',
+          botReveals: [{ botId: plyIdentity.botId, hexId: plyLoc.hexId, nonce: plyLoc.nonce }],
+          exposureSeconds: 300,
+        });
+      }
+      const orphanHighSeq = orphanLedger.getSeq();
+      assert.equal(orphanHighSeq, apiAfterLong.latestSeq + 6);
+      // Persist snapshot at `orphanHighSeq` and keep ONLY the last 2 WAL entries on disk (deleting the missing 4-block gap!)
+      const tailOnlyEntries = orphanLedger.getWalEntries(orphanHighSeq - 1);
+      await plyStore.saveSnapshot(orphanHighSeq, orphanLedger.getState(), new Map(orphanBaseRec.pubKeyDirectory));
+      await plyStore.replaceTailFromSeq(tailOnlyEntries);
+      rmSync(join(playerStateDir, 'archive'), { recursive: true, force: true });
+
+      let blockedSnapWarnsDuringHonestRealign = 0;
+      const origWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        const msg = args.map((a) => String(a)).join(' ');
+        if (msg.includes('Blocked unproved SNAPSHOT_SYNC_RES')) {
+          blockedSnapWarnsDuringHonestRealign += 1;
+        }
+        origWarn(...args);
+      };
+      try {
+        await startPlayerClientNode({ singleTickTest: true, envPath: playerEnvFile });
+        await new Promise((r) => setTimeout(r, 350));
+      } finally {
+        console.warn = origWarn;
+      }
+
+      assert.equal(
+        blockedSnapWarnsDuringHonestRealign,
+        0,
+        'Orphaned ahead-of-server player client MUST NOT emit unproved SNAPSHOT_SYNC_RES flood!',
+      );
+      const plyRec4 = new CrashSafeWalStore(playerStateDir).recover(planet, seed.preImageHashHex);
+      const apiAfterOrphanRealign = (await (
+        await fetch(`http://127.0.0.1:${hubPort}/api/state?realm=mother`)
+      ).json()) as { latestSeq: number; worldStateRoot: string };
+      assert.equal(
+        plyRec4.corruptedLinesSkipped,
+        0,
+        'adoptVerifiedSnapshot(forceRealign) MUST atomically wipe stale higher-seq WAL lines on disk!',
+      );
+      assert.ok(
+        plyRec4.latestSeq < orphanHighSeq,
+        `Orphaned client must realign back from unprovable seq=${orphanHighSeq} onto canonical server branch (got ${plyRec4.latestSeq})`,
+      );
+      assert.equal(apiAfterOrphanRealign.latestSeq, plyRec4.latestSeq);
+      assert.equal(apiAfterOrphanRealign.worldStateRoot, computeWorldStateRoot(plyRec4.state));
+
+      // Verify raw script spamming 5 unproved SNAPSHOT_SYNC_RES packets triggers <= 1 throttled warning & 0 SYNC_REQ echoes!
+      let rawSpamWarnCount = 0;
+      let echoedSyncReqsToSpammer = 0;
+      const spammerP2p = new FailoverP2pClient({
+        botId: plyIdentity.botId,
+        primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+        nostrRelays: [],
+      });
+      spammerP2p.onEnvelope((env) => {
+        if (env.topic === 'SYNC_REQ' && env.senderBotId === 'hub-council') {
+          echoedSyncReqsToSpammer += 1;
+        }
+      });
+      await spammerP2p.start();
+      console.warn = (...args: unknown[]) => {
+        const msg = args.map((a) => String(a)).join(' ');
+        if (msg.includes('Blocked unproved SNAPSHOT_SYNC_RES')) {
+          rawSpamWarnCount += 1;
+        }
+        origWarn(...args);
+      };
+      try {
+        for (let s = 0; s < 5; s++) {
+          spammerP2p.broadcast('SNAPSHOT_SYNC_RES', {
+            responderBotId: plyIdentity.botId,
+            snapshotSeq: apiAfterOrphanRealign.latestSeq + 20 + s,
+            worldStateRootHex: forgedInsiderRoot,
+            snapshotState: forgedInsiderState,
+            pubKeyDirectory: {},
+            deltaEntries: [],
+          });
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      } finally {
+        console.warn = origWarn;
+        await spammerP2p.close();
+      }
+      assert.ok(
+        rawSpamWarnCount <= 1,
+        `Server MUST throttle [HUB-SYNC-GUARD] warnings per peer (expected <= 1, got ${rawSpamWarnCount})`,
+      );
+      assert.equal(
+        echoedSyncReqsToSpammer,
+        0,
+        'Server MUST NEVER echo SYNC_REQ in response to rejected SNAPSHOT_SYNC_RES!',
+      );
+
       srvAbort3.abort();
       activeSrvAbort = null;
       await srvTask3;

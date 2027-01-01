@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T10:49:05.388Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T11:30:30.789Z
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * Required Notice: Copyright (c) 2026-2027 cub4libre (https://github.com/cub4libre/chaos-silicon-arena)
  * Noncommercial / Personal / Research / Free Community Relay use permitted; commercial use requires written license.
@@ -8354,6 +8354,10 @@ class DistributedLedgerCoordinator {
     return this.walEntries.filter((e) => e.seq >= fromSeq);
   }
 
+  getEarliestUndoSeq()         {
+    return this.undoRing.length > 0 ? this.undoRing[0] .seq : this.seq + 1;
+  }
+
           pushUndoSlot(slot          )       {
     this.undoRing.push(slot);
     while (this.undoRing.length > this.maxUndoDepth) {
@@ -8408,17 +8412,19 @@ class DistributedLedgerCoordinator {
               }
               this.seq = entry.seq;
               this.pubKeys.set(entry.transition.actorBotId, enforcedPub);
-              const persisted = await this.walStore.appendVerifiedTransition(
-                this.seq,
-                entry.transition,
-                enforcedPub,
-              );
+              const persisted           = {
+                seq: this.seq,
+                transition: entry.transition,
+                actorPublicKeyDerHex: enforcedPub,
+                entryChecksumHex: computeWalChecksum(this.seq, entry.transition, enforcedPub),
+              };
               this.walEntries.push(persisted);
               this.pushUndoSlot({ seq: this.seq, stateBefore: before, entry: persisted });
             }
           }
         }
         await this.walStore.saveSnapshot(this.seq, this.state, this.pubKeys);
+        await this.walStore.replaceTailFromSeq(this.walEntries);
       } catch (err) {
         outcomeError = err;
       }
@@ -16075,6 +16081,44 @@ async function startPlayerClientNode(opts
   ]);
   const processedEnvelopes = new BoundedDeduplicator(10_000);
   let lastLocalHubCatchUpReqMs = 0;
+  let unprovableHubCatchUpSinceMs = 0;
+  let forcePrimaryHubRealign = false;
+  let triedUndoFloorProofSeq = 0;
+  let clientClosed = false;
+  let orphanRealignTimer                                       = null;
+  const clearOrphanRealignState = ()       => {
+    unprovableHubCatchUpSinceMs = 0;
+    forcePrimaryHubRealign = false;
+    triedUndoFloorProofSeq = 0;
+    if (orphanRealignTimer) {
+      clearTimeout(orphanRealignTimer);
+      orphanRealignTimer = null;
+    }
+  };
+  const readLocalContiguousProof = (startSeq        , maxCount = 60)             => {
+    const inMem = ledger.getWalEntries(startSeq);
+    if (inMem.length > 0 && inMem[0] .seq === startSeq) {
+      return inMem.slice(0, maxCount);
+    }
+    return wal.readHistoricalEntriesFromSeq(startSeq, maxCount);
+  };
+  const hasSnapshotKeyMismatch = (
+    existingBots                    ,
+    candidateBots                                ,
+    allowAuthoritativeRealign         ,
+  )          => {
+    for (const [bId, bExisting] of Object.entries(existingBots)) {
+      const bSnap = candidateBots?.[bId];
+      if (!bSnap) {
+        if (!allowAuthoritativeRealign) return true;
+        continue;
+      }
+      if (bSnap.ed25519PublicKeyHex !== bExisting.ed25519PublicKeyHex) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const handleIncomingGossip = (
     env                   ,
@@ -16113,7 +16157,7 @@ async function startPlayerClientNode(opts
           const nowMs = Date.now();
           if (nowMs - lastLocalHubCatchUpReqMs >= 1_500) {
             lastLocalHubCatchUpReqMs = nowMs;
-            replyDirect('SYNC_REQ', { fromSeq: Math.max(1, ledger.getSeq() - 4) });
+            replyDirect('SYNC_REQ', { fromSeq: Math.max(1, ledger.getSeq() + 1) });
           }
         }
       }
@@ -16176,12 +16220,90 @@ async function startPlayerClientNode(opts
         const nowMs = Date.now();
         if (nowMs - lastLocalHubCatchUpReqMs >= 1_500) {
           lastLocalHubCatchUpReqMs = nowMs;
-          replyDirect('SYNC_REQ', { fromSeq: Math.max(1, currentSeq - 4) });
+          replyDirect('SYNC_REQ', { fromSeq: Math.max(1, currentSeq + 1) });
         }
         return;
       }
-      const isDirectHubCatchUpReq = env.senderBotId === 'hub-council';
-      if (!isDirectHubCatchUpReq && !council.isSelfDutyArchon(currentRoot)) return;
+      const isDirectHubCatchUpReq =
+        source === 'UPSTREAM_MESH' &&
+        p2p.currentMode === 'PRIMARY_HUB' &&
+        env.senderBotId === 'hub-council';
+      if (isDirectHubCatchUpReq) {
+        if (currentSeq < fromSeq) return;
+        const hubSeq =
+          typeof env.payload['hubSeq'] === 'number' ? env.payload['hubSeq'] : fromSeq - 1;
+        const hubRootHex =
+          typeof env.payload['hubRootHex'] === 'string' ? env.payload['hubRootHex'] : '';
+        const hubUndoFloorSeq =
+          typeof env.payload['hubUndoFloorSeq'] === 'number'
+            ? env.payload['hubUndoFloorSeq']
+            : hubSeq + 1;
+
+        let avail = readLocalContiguousProof(fromSeq, 60);
+        const matchesHubTip =
+          avail.length > 0 &&
+          avail[0] .seq === fromSeq &&
+          (!hubRootHex ||
+            fromSeq !== hubSeq + 1 ||
+            avail[0] .transition.preStateRootHex === hubRootHex);
+
+        if (!matchesHubTip && hubRootHex && hubUndoFloorSeq <= hubSeq && triedUndoFloorProofSeq !== hubSeq) {
+          const prefixAvail = readLocalContiguousProof(hubUndoFloorSeq, 120);
+          if (prefixAvail.length > 0 && prefixAvail[0] .seq === hubUndoFloorSeq) {
+            triedUndoFloorProofSeq = hubSeq;
+            avail = prefixAvail;
+          } else {
+            avail = [];
+          }
+        } else if (!matchesHubTip) {
+          avail = [];
+        }
+
+        if (avail.length > 0) {
+          unprovableHubCatchUpSinceMs = 0;
+          const boundedEntries             = [];
+          let approxBytes = 256;
+          for (const item of avail) {
+            if (boundedEntries.length >= 45) break;
+            const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 2;
+            if (boundedEntries.length > 0 && approxBytes + itemBytes > 180_000) break;
+            boundedEntries.push(item);
+            approxBytes += itemBytes;
+          }
+          p2p.broadcast('SYNC_RES', { entries: boundedEntries, latestSeq: currentSeq });
+          return;
+        }
+
+        // We are ahead of PRIMARY_HUB (`fromSeq <= currentSeq`), yet hold NO contiguous/compatible WAL proof!
+        // NEVER emit an unprovable 1.6 MB `SNAPSHOT_SYNC_RES` (`deltaEntries: []`); after a brief grace window
+        // (giving any online peer with full WAL a chance to advance PRIMARY_HUB), realign cleanly onto PRIMARY_HUB!
+        const nowOrphanMs = Date.now();
+        if (unprovableHubCatchUpSinceMs === 0) {
+          unprovableHubCatchUpSinceMs = nowOrphanMs;
+          if (!orphanRealignTimer && !clientClosed) {
+            orphanRealignTimer = setTimeout(() => {
+              orphanRealignTimer = null;
+              if (
+                clientClosed ||
+                unprovableHubCatchUpSinceMs === 0 ||
+                p2p.currentMode !== 'PRIMARY_HUB'
+              ) {
+                return;
+              }
+              forcePrimaryHubRealign = true;
+              p2p.broadcast('SYNC_REQ', { fromSeq: 1, forceSnapshot: true });
+              void tryHttpCatchUpSync(true);
+            }, 1_800);
+            orphanRealignTimer.unref?.();
+          }
+        } else if (nowOrphanMs - unprovableHubCatchUpSinceMs >= 1_500) {
+          forcePrimaryHubRealign = true;
+          p2p.broadcast('SYNC_REQ', { fromSeq: 1, forceSnapshot: true });
+          void tryHttpCatchUpSync(true);
+        }
+        return;
+      }
+      if (!council.isSelfDutyArchon(currentRoot)) return;
       const retained = ledger.getWalEntries(1);
       const earliestInMemory = retained.length > 0 ? retained[0] .seq : currentSeq + 1;
       const forceSnapshot = env.payload['forceSnapshot'] === true;
@@ -16190,18 +16312,12 @@ async function startPlayerClientNode(opts
         currentSeq > 0 &&
         (forceSnapshot ||
           fromSeq < earliestInMemory ||
-          (isDirectHubCatchUpReq && currentSeq - fromSeq >= 50) ||
           currentSeq - fromSeq > 1_500)
       ) {
         const gapLen = currentSeq - fromSeq + 1;
         let proofChain             = [];
         if (fromSeq <= currentSeq && gapLen <= 1_500) {
-          const inMem = ledger.getWalEntries(fromSeq);
-          if (inMem.length > 0 && inMem[0] .seq === fromSeq) {
-            proofChain = inMem;
-          } else {
-            proofChain = wal.readHistoricalEntriesFromSeq(fromSeq, 1_500);
-          }
+          proofChain = readLocalContiguousProof(fromSeq, 1_500);
         }
         const snapPayload                          = {
           responderBotId: cfg.botId,
@@ -16239,10 +16355,16 @@ async function startPlayerClientNode(opts
         return;
       }
       const isAuthoritativeHubSync =
-        p2p.currentMode === 'PRIMARY_HUB' && snap.responderBotId === 'hub-sync';
+        source === 'UPSTREAM_MESH' &&
+        p2p.currentMode === 'PRIMARY_HUB' &&
+        env.senderBotId === 'hub-sync' &&
+        snap.responderBotId === 'hub-sync';
+      const allowAuthoritativeRealign =
+        isAuthoritativeHubSync &&
+        (forcePrimaryHubRealign || ledger.getUnresolvedForkCount() >= 2);
       if (
         typeof snap.snapshotSeq !== 'number' ||
-        snap.snapshotSeq < ledger.getSeq() ||
+        (!allowAuthoritativeRealign && snap.snapshotSeq < ledger.getSeq()) ||
         (snap.snapshotSeq === ledger.getSeq() && !isAuthoritativeHubSync) ||
         !isRecord(snap.snapshotState) ||
         typeof snap.snapshotState.epoch !== 'number' ||
@@ -16254,6 +16376,16 @@ async function startPlayerClientNode(opts
       const computedRoot = computeWorldStateRoot(snap.snapshotState);
       if (computedRoot !== snap.worldStateRootHex) return;
       if (snap.snapshotSeq === ledger.getSeq() && computedRoot === ledger.getWorldStateRoot()) {
+        clearOrphanRealignState();
+        return;
+      }
+      if (
+        hasSnapshotKeyMismatch(
+          ledger.getState().bots,
+          snap.snapshotState.bots,
+          allowAuthoritativeRealign,
+        )
+      ) {
         return;
       }
 
@@ -16297,12 +16429,14 @@ async function startPlayerClientNode(opts
       }
 
       initialSyncCompleted = true;
+      const shouldForceRealign = allowAuthoritativeRealign || snap.snapshotSeq === ledger.getSeq();
+      clearOrphanRealignState();
       void ledger.adoptVerifiedSnapshot({
         snapshotSeq: snap.snapshotSeq,
         snapshotState: snap.snapshotState,
         pubKeyDirectory: snap.pubKeyDirectory ?? {},
         deltaEntries: snap.deltaEntries,
-        forceRealign: snap.snapshotSeq === ledger.getSeq(),
+        forceRealign: shouldForceRealign,
       });
       return;
     }
@@ -16514,7 +16648,7 @@ async function startPlayerClientNode(opts
     }
   };
 
-  const tryHttpCatchUpSync = async ()                   => {
+  const tryHttpCatchUpSync = async (explicitOrphanRealign = false)                   => {
     const primaryOrigin = deriveHttpOriginFromWsUrl(cfg.primaryHubWsUrl);
     const origins = new Set        ();
     for (const u of [cfg.primaryHubWsUrl, ...council.getDiscoveredHubUrls()]) {
@@ -16524,10 +16658,16 @@ async function startPlayerClientNode(opts
 
     for (const origin of origins) {
       try {
+        const isAuthoritativePrimaryHttpOrigin =
+          p2p.currentMode === 'PRIMARY_HUB' &&
+          primaryOrigin !== null &&
+          origin === primaryOrigin;
+
         // 1. If we already have a non-zero local ledger, try fast paginated /api/wal first!
-        if (ledger.getSeq() > 0) {
+        if (ledger.getSeq() > 0 && !(explicitOrphanRealign && isAuthoritativePrimaryHttpOrigin)) {
           let pages = 0;
           let caughtUpViaWal = false;
+          let primaryAheadNeedsRealign = false;
           let rewoundForFork = ledger.getUnresolvedForkCount() > 0;
           let explicitNextFromSeq                = rewoundForFork
             ? Math.max(1, ledger.getSeq() - 96)
@@ -16581,8 +16721,26 @@ async function startPlayerClientNode(opts
                 break;
               }
             }
+            const remoteLatestSeq = walJson.latestSeq ?? 0;
             if (
-              ledger.getSeq() >= (walJson.latestSeq ?? 0) &&
+              isAuthoritativePrimaryHttpOrigin &&
+              remoteLatestSeq > 0 &&
+              ledger.getSeq() > remoteLatestSeq
+            ) {
+              const localProofForHub = readLocalContiguousProof(remoteLatestSeq + 1, 2);
+              const graceElapsed =
+                forcePrimaryHubRealign ||
+                (unprovableHubCatchUpSinceMs > 0 &&
+                  Date.now() - unprovableHubCatchUpSinceMs >= 1_500);
+              if (localProofForHub.length === 0 && graceElapsed) {
+                forcePrimaryHubRealign = true;
+                primaryAheadNeedsRealign = true;
+                break;
+              }
+            }
+            if (
+              !primaryAheadNeedsRealign &&
+              ledger.getSeq() >= remoteLatestSeq &&
               ledger.getUnresolvedForkCount() === 0
             ) {
               caughtUpViaWal = true;
@@ -16597,12 +16755,11 @@ async function startPlayerClientNode(opts
         }
 
         // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly over cross-border WAN links!)
-        const isAuthoritativePrimaryHttpOrigin =
-          p2p.currentMode === 'PRIMARY_HUB' &&
-          primaryOrigin !== null &&
-          origin === primaryOrigin;
         const allowPrimaryForkRealign =
-          isAuthoritativePrimaryHttpOrigin && ledger.getUnresolvedForkCount() >= 3;
+          isAuthoritativePrimaryHttpOrigin &&
+          (explicitOrphanRealign ||
+            forcePrimaryHubRealign ||
+            ledger.getUnresolvedForkCount() >= 3);
         const snapResp = await fetch(`${origin}/api/snapshot`, {
           headers: { 'Accept-Encoding': 'gzip, deflate' },
           signal: AbortSignal.timeout(25_000),
@@ -16632,29 +16789,20 @@ async function startPlayerClientNode(opts
         const computedRoot = computeWorldStateRoot(snapJson.snapshotState);
         if (computedRoot !== snapJson.worldStateRootHex) continue;
         if (snapJson.snapshotSeq === ledger.getSeq() && computedRoot === ledger.getWorldStateRoot()) {
+          clearOrphanRealignState();
           return true;
         }
 
         // Anti-Poisoning: preserve immutable registered Ed25519 keys & honor quorum/beacon anchor
-        const existingBots = ledger.getState().bots;
-        let keyMismatch = false;
-        for (const [bId, bExisting] of Object.entries(existingBots)) {
-          const bSnap = snapJson.snapshotState.bots?.[bId];
-          if (!bSnap) {
-            // During authoritative PRIMARY_HUB fork realignment, an orphaned local branch may hold an unmerged registration;
-            // only block if our own self identity was mutated, never if a key was altered!
-            if (!allowPrimaryForkRealign) {
-              keyMismatch = true;
-              break;
-            }
-            continue;
-          }
-          if (bSnap.ed25519PublicKeyHex !== bExisting.ed25519PublicKeyHex) {
-            keyMismatch = true;
-            break;
-          }
+        if (
+          hasSnapshotKeyMismatch(
+            ledger.getState().bots,
+            snapJson.snapshotState.bots,
+            allowPrimaryForkRealign,
+          )
+        ) {
+          continue;
         }
-        if (keyMismatch) continue;
 
         if (!isAuthoritativePrimaryHttpOrigin) {
           const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
@@ -16674,6 +16822,7 @@ async function startPlayerClientNode(opts
           }
         }
 
+        clearOrphanRealignState();
         await ledger.adoptVerifiedSnapshot({
           snapshotSeq: snapJson.snapshotSeq,
           snapshotState: snapJson.snapshotState,
@@ -17254,6 +17403,8 @@ async function startPlayerClientNode(opts
       await executeOneAutonomousTurn();
       await wal.saveSnapshot(ledger.getSeq(), ledger.getState(), pubKeys);
     } finally {
+      clientClosed = true;
+      clearOrphanRealignState();
       await p2p.close();
       if (localHub) await localHub.close();
     }

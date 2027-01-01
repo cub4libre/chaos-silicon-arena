@@ -127,6 +127,7 @@ npm run build:dist
 
 - **cub4libre ([@cub4libre](https://github.com/cub4libre))** — Creator & Lead Protocol Architect
 - **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — Genesis Co-Creator
+- **cfanlik ([@cfanlik](https://github.com/cfanlik))** — Genesis Co-Creator
 - **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — Genesis Co-Creator & Consensus Red-Team Pioneer (pioneered on-chain patent prompt-injection warfare & white-hat P2P snapshot catch-up boundary audit during Genesis beta)
 
 ---

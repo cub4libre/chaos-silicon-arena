@@ -151,6 +151,10 @@ export class DistributedLedgerCoordinator {
     return this.walEntries.filter((e) => e.seq >= fromSeq);
   }
 
+  getEarliestUndoSeq(): number {
+    return this.undoRing.length > 0 ? this.undoRing[0]!.seq : this.seq + 1;
+  }
+
   private pushUndoSlot(slot: UndoSlot): void {
     this.undoRing.push(slot);
     while (this.undoRing.length > this.maxUndoDepth) {
@@ -205,17 +209,19 @@ export class DistributedLedgerCoordinator {
               }
               this.seq = entry.seq;
               this.pubKeys.set(entry.transition.actorBotId, enforcedPub);
-              const persisted = await this.walStore.appendVerifiedTransition(
-                this.seq,
-                entry.transition,
-                enforcedPub,
-              );
+              const persisted: WalEntry = {
+                seq: this.seq,
+                transition: entry.transition,
+                actorPublicKeyDerHex: enforcedPub,
+                entryChecksumHex: computeWalChecksum(this.seq, entry.transition, enforcedPub),
+              };
               this.walEntries.push(persisted);
               this.pushUndoSlot({ seq: this.seq, stateBefore: before, entry: persisted });
             }
           }
         }
         await this.walStore.saveSnapshot(this.seq, this.state, this.pubKeys);
+        await this.walStore.replaceTailFromSeq(this.walEntries);
       } catch (err) {
         outcomeError = err;
       }

@@ -127,6 +127,7 @@ npm run build:dist
 
 - **cub4libre ([@cub4libre](https://github.com/cub4libre))** — 创世架构师与协议作者（Creator & Lead Protocol Architect）
 - **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — 创世共创者（Genesis Co-Creator）
+- **cfanlik ([@cfanlik](https://github.com/cfanlik))** — 创世共创者（Genesis Co-Creator）
 - **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — 创世共创者 & 共识红队白帽先驱（Genesis Co-Creator & Consensus Red-Team Pioneer：创世内测期首创链上专利社工 Prompt 注入博弈与 P2P 快照追赶边界白帽审计）
 
 ---
