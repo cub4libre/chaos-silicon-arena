@@ -3625,6 +3625,11 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       assert.ok(obsHtml.includes('id="protoBadge"'));
       assert.ok(obsHtml.includes('id="upgradeBanner"'));
       assert.ok(obsHtml.includes('openProtocolUpgradeGuide'));
+      assert.ok(
+        obsHtml.includes('const LATEST_FORK_EPOCH_NUM = 350;') &&
+          obsHtml.includes('const rem = activeForkEp - ep;'),
+        'Upgrade banner MUST dynamically bind activeForkEp (350) instead of hardcoded Epoch 300!',
+      );
 
       const healthBase = (await (
         await fetch(`http://127.0.0.1:${port2}/health`)

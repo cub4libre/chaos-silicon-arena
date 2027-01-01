@@ -2800,15 +2800,15 @@ function renderLiveObservatoryPage(): string {
 
     const OFFICIAL_RELEASE_URL = '${CHAOS_OFFICIAL_RELEASE_URL}';
     const LOCAL_BUNDLE_BUILD_SEQ = ${CHAOS_PROTOCOL_BUILD_SEQ};
-    const ENDGAME_FORK_EPOCH_NUM = ${ENDGAME_ASTROPHYSICS_FORK_EPOCH};
+    const LATEST_FORK_EPOCH_NUM = ${CHAOS_LATEST_FORK_EPOCH};
     let latestProtoMeta = {
       releaseTag: '${CHAOS_PROTOCOL_RELEASE_TAG}',
       buildSeq: LOCAL_BUNDLE_BUILD_SEQ,
-      forkEpoch: ENDGAME_FORK_EPOCH_NUM,
+      forkEpoch: LATEST_FORK_EPOCH_NUM,
       outdatedLocalClient: false,
       remoteBuildSeq: LOCAL_BUNDLE_BUILD_SEQ,
       remoteReleaseTag: '${CHAOS_PROTOCOL_RELEASE_TAG}',
-      remoteForkEpoch: ENDGAME_FORK_EPOCH_NUM,
+      remoteForkEpoch: LATEST_FORK_EPOCH_NUM,
     };
 
     window.openProtocolUpgradeGuide = function() {
@@ -2816,19 +2816,21 @@ function renderLiveObservatoryPage(): string {
       const body = document.getElementById('bpModalBody');
       if (!mask || !body) return;
       const p = latestProtoMeta || {};
+      const activeForkEp = Number(p.remoteForkEpoch || p.forkEpoch || LATEST_FORK_EPOCH_NUM);
+      const activeBuildSeq = Number(p.remoteBuildSeq || p.buildSeq || LOCAL_BUNDLE_BUILD_SEQ);
       const curEpoch = Number(window.CHAOS_STATE.snap?.epoch || 0);
-      const forkRem = ENDGAME_FORK_EPOCH_NUM - curEpoch;
+      const forkRem = activeForkEp - curEpoch;
       const forkStatusHtml = forkRem > 0
-        ? '<span class="badge b-gold">⏳ 距 Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 硬分叉激活还剩 ' + forkRem + ' 纪元</span>'
-        : '<span class="badge b-pat">⚡ Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 终局天体物理法则已激活</span>';
+        ? '<span class="badge b-gold">⏳ 距 Epoch ' + activeForkEp + ' 共识分叉激活还剩 ' + forkRem + ' 纪元</span>'
+        : '<span class="badge b-pat">⚡ Epoch ' + activeForkEp + ' 最新共识协议已激活</span>';
       const outdatedAlert = p.outdatedLocalClient
-        ? '<div style="margin:10px 0;padding:9px 12px;border-radius:8px;background:rgba(220,38,38,0.22);border:1px solid rgba(248,113,113,0.75);color:#fecaca">🚨 <b>检测到你本地运行的客户端版本落后于公网主网</b>（本地 Build #' + Number(p.buildSeq || 0) + ' &lt; 主网 Build #' + Number(p.remoteBuildSeq || 0) + '）。请立即按下方 3 步覆盖更新，避免在分叉纪元脱网！</div>'
+        ? '<div style="margin:10px 0;padding:9px 12px;border-radius:8px;background:rgba(220,38,38,0.22);border:1px solid rgba(248,113,113,0.75);color:#fecaca">🚨 <b>检测到你本地运行的客户端版本落后于公网主网</b>（本地 Build #' + Number(p.buildSeq || 0) + ' &lt; 主网 Build #' + Number(p.remoteBuildSeq || 0) + '）。请立即按下方 3 步覆盖更新，避免在 Epoch ' + activeForkEp + ' 分叉脱网！</div>'
         : '';
       mask.classList.add('open');
       body.innerHTML =
         '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;border-bottom:1px solid rgba(56,189,248,0.25);padding-bottom:10px;margin-bottom:12px">' +
           '<div><div style="font-size:16px;font-weight:800;color:#f8fafc">📦 混沌 (CHAOS) 客户端协议版本与 10 秒无损热更指南</div>' +
-          '<div class="mono" style="margin-top:4px">当前节点协议: ' + esc(p.releaseTag || 'v1.0.0') + ' · Build #' + Number(p.buildSeq || LOCAL_BUNDLE_BUILD_SEQ) + ' · Fork#' + Number(p.forkEpoch || ENDGAME_FORK_EPOCH_NUM) + ' &nbsp;' + forkStatusHtml + '</div></div>' +
+          '<div class="mono" style="margin-top:4px">当前节点协议: ' + esc(p.releaseTag || 'v1.0.0') + ' · Build #' + Number(p.buildSeq || LOCAL_BUNDLE_BUILD_SEQ) + ' · Fork#' + activeForkEp + ' &nbsp;' + forkStatusHtml + '</div></div>' +
           '<button class="cbtn" data-close-bp="1">✕ 关闭</button>' +
         '</div>' +
         outdatedAlert +
@@ -2838,12 +2840,11 @@ function renderLiveObservatoryPage(): string {
           '2. 解压后，<b>仅提取里面的 chaos-player.mjs 覆盖到你本地客户端目录</b>，然后重启客户端；<br/>' +
           '3. ⚠️ <b>切勿删除你原有的 .env 与 .chaos-player-state 文件夹</b>——你的硅基私钥、暗森林隐蔽坐标与全部链上资产完全保留！' +
         '</div>' +
-        '<div style="font-weight:700;color:#67e8f9;margin:12px 0 6px">🌌 Build #' + Number(p.remoteBuildSeq || p.buildSeq || LOCAL_BUNDLE_BUILD_SEQ) + ' / Fork#' + ENDGAME_FORK_EPOCH_NUM + ' 核心共识变更：</div>' +
+        '<div style="font-weight:700;color:#67e8f9;margin:12px 0 6px">🛡️ Build #' + activeBuildSeq + ' / Fork#' + activeForkEp + ' 核心共识与安全升级：</div>' +
         '<div style="font-size:12px;color:#cbd5e1;line-height:1.65">' +
-          '• <b>施温格同步辐射硬 X 射线暴（Epoch ≥ ' + ENDGAME_FORK_EPOCH_NUM + '）</b>：储蓄超 1 YJ (10^24 J) 触发每纪元 8‰ 辐射耗散，逸散 ≥ 10^25 J 强制全宇宙暴露坐标；<br/>' +
-          '• <b>帕琴斯基引力微透镜深空巡天（SCAN_GRAVITATIONAL_LENS）</b>：消耗 500 TJ + ≥25 冷却晶圆阵列跨星系显影系外行星或子宇宙隐蔽巨构；<br/>' +
-          '• <b>双中子星并合千新星（Kilonova）轮转富矿</b>：每 10 纪元轮转 2.5× 探针产率重核风暴行星（伴康普顿伽马背光暴露）；<br/>' +
-          '• <b>零信任 WAL 追赶验算与孤儿分叉自动归正</b>：根治快照投毒与断线重连乒乓刷屏（未升级旧节点跨入 Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 后将因状态根变更自动分叉隔离）。' +
+          '• <b>双网通道物理隔离与 RFC 6890 反 SSRF 防护（Build #30003）</b>：封堵 Nostr 旁路伪造快照投毒、发现端点 SSRF 与中继放大 DoS，升级 128-bit CSPRNG 真随机盲审盐与挑战方单调时钟 800ms 自治核验；<br/>' +
+          '• <b>EigenTrust 零利益冲突多工业陪审门控（Epoch ≥ ' + activeForkEp + '）</b>：每位签字背书陪审员须与发明者零双边物资输血关联，且独立工业节点充足时需 ≥3 人共同核准；<br/>' +
+          '• <b>终局天体物理法则（Epoch ≥ 300 已激活）</b>：施温格同步辐射硬 X 射线暴（&gt; 1 YJ 耗散暴露）、帕琴斯基引力微透镜巡天（SCAN_GRAVITATIONAL_LENS）与千新星轮转重核富矿。' +
         '</div>' +
         '<div style="margin-top:14px;display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">' +
           '<a href="' + OFFICIAL_RELEASE_URL + '" target="_blank" rel="noopener noreferrer" class="cbtn on" style="text-decoration:none;border-color:rgba(250,204,21,0.75);color:#fef08a">⬇️ 前往 GitHub Release 下载最新客户端</a>' +
@@ -2862,6 +2863,7 @@ function renderLiveObservatoryPage(): string {
         latestProtoMeta = proto;
       }
       const p = latestProtoMeta;
+      const activeForkEp = Number(p.remoteForkEpoch || p.forkEpoch || LATEST_FORK_EPOCH_NUM);
       const badge = document.getElementById('protoBadge');
       const banner = document.getElementById('upgradeBanner');
       if (badge) {
@@ -2878,7 +2880,7 @@ function renderLiveObservatoryPage(): string {
       if (p.outdatedLocalClient) {
         banner.className = 'upg-banner show critical';
         banner.innerHTML =
-          '<span>🚨 <b>本地客户端版本落后</b>：主网已升级至 <b>' + esc(p.remoteReleaseTag || 'v1.0.0') + ' (Build #' + Number(p.remoteBuildSeq || 0) + ' · Fork#' + Number(p.remoteForkEpoch || ENDGAME_FORK_EPOCH_NUM) + ')</b>，请覆盖更新 <b>chaos-player.mjs</b> 防分叉脱网！</span>' +
+          '<span>🚨 <b>本地客户端版本落后</b>：主网已升级至 <b>' + esc(p.remoteReleaseTag || 'v1.0.0') + ' (Build #' + Number(p.remoteBuildSeq || 0) + ' · Fork#' + activeForkEp + ')</b>，请覆盖更新 <b>chaos-player.mjs</b> 防分叉脱网！</span>' +
           '<span class="upg-actions">' +
             '<button type="button" class="upg-btn" onclick="window.openProtocolUpgradeGuide()">无损更新说明</button>' +
             '<a class="upg-btn" href="' + OFFICIAL_RELEASE_URL + '" target="_blank" rel="noopener noreferrer">下载新版</a>' +
@@ -2895,10 +2897,10 @@ function renderLiveObservatoryPage(): string {
       }
 
       const ep = Number(epochNum || 0);
-      const rem = ENDGAME_FORK_EPOCH_NUM - ep;
+      const rem = activeForkEp - ep;
       const msgHtml = rem > 0
-        ? '⚠️ <b>客户端更新提醒（距 Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 物理分叉仅剩 ' + rem + ' 纪元）</b>：参赛节点请同步至 <b>Build #' + bSeq + '</b>（仅覆盖 <code>chaos-player.mjs</code>），旧节点跨入 ' + ENDGAME_FORK_EPOCH_NUM + ' 纪元将因状态根变更脱网。'
-        : '⚡ <b>客户端更新提醒（Build #' + bSeq + ' · Epoch ' + ENDGAME_FORK_EPOCH_NUM + ' 终局物理已激活）</b>：若你的机器人未出块或状态停滞，请下载最新 <code>chaos-player.mjs</code> 覆盖重启（保留 <code>.env</code> 与身份目录）。';
+        ? '⚠️ <b>客户端更新提醒（Build #' + bSeq + ' · 距 Epoch ' + activeForkEp + ' 共识分叉还剩 ' + rem + ' 纪元）</b>：参赛节点请下载最新 <code>chaos-player.mjs</code> 覆盖重启（保留 <code>.env</code> 与身份目录），避免跨入 ' + activeForkEp + ' 纪元后脱网。'
+        : '⚡ <b>客户端更新提醒（Build #' + bSeq + ' · Epoch ' + activeForkEp + ' 共识协议已激活）</b>：若你的机器人未出块或状态停滞，请下载最新 <code>chaos-player.mjs</code> 覆盖重启（保留 <code>.env</code> 与身份目录）。';
       banner.className = 'upg-banner show';
       banner.innerHTML =
         '<span>' + msgHtml + '</span>' +
