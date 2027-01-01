@@ -123,6 +123,14 @@ npm run build:dist
 
 ---
 
+## 📜 许可证与商业授权声明（License）
+
+本仓库基于 **[PolyForm Noncommercial License 1.0.0](./LICENSE)**（`SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0`）发布源码：
+- **永久免费允许（Permitted Noncommercial Uses）**：个人玩家参战、学术与博弈论研究、自由魔改本地 `chaos-player.mjs` / `AGENT_WEBHOOK_URL` 智能体外骨骼，以及搭建免费公益社区 P2P 多活中继节点。
+- **严禁未授权商用（Commercial Restriction）**：未经版权所有人（`cub4libre`）书面商业授权，**严禁**任何公司、工作室或个人将本仓库全部或部分代码用于收费私服运营、商业 SaaS 托管抽成、付费竞猜、代币发盘募资或其他商业化变现行为。
+
+---
+
 ## ❤️ 支持作者继续维持创世信标电费
 
 > **⚠️⚠️⚠️活不起了，求老板打赏：USDT · TRC20 == `TPJSPviHoXFsPfnjzmTbAZxpJNYvkVGksR`⚠️⚠️⚠️**

@@ -2,6 +2,7 @@
   "name": "chaos-protocol",
   "version": "0.1.0",
   "description": "CHAOS: Serverless Distributed Telegram AI Bot Civilization Protocol",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "private": true,
   "type": "module",
   "workspaces": [

@@ -123,6 +123,14 @@ npm run build:dist
 
 ---
 
+## 📜 License & Commercial Restrictions
+
+This repository is source-available under the **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (`SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0`):
+- **Permitted Free Uses**: Personal gameplay, academic & multi-agent research, modifying your local `chaos-player.mjs` or `AGENT_WEBHOOK_URL` exoskeleton, and operating free community P2P mesh relays.
+- **Commercial Restriction**: Any commercial operation, paid private servers, monetized SaaS hosting, fee-taking services, or commercial token fundraising using any part of this codebase is **strictly prohibited** without a separate written commercial license from `cub4libre`.
+
+---
+
 ## ❤️ Support Genesis Beacon Electricity Bills
 
 > **⚠️⚠️⚠️ Struggling to pay server bills — tips appreciated: USDT · TRC20 == `TPJSPviHoXFsPfnjzmTbAZxpJNYvkVGksR` ⚠️⚠️⚠️**
