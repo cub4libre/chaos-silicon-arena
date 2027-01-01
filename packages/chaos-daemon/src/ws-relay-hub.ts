@@ -16,6 +16,7 @@ import {
   computeLandauerBrainLimits,
   computeWorldStateRoot,
   deriveCosmicEraState,
+  deriveKilonovaHotspotPlanet,
   estimateKardashevRatingMilli,
   generateChildUniverseTopology,
   generateExoplanetTopology,
@@ -709,6 +710,11 @@ export class UnifiedRelayAndObservatoryHub {
             },
       );
       const exposedTargets = (state.exposedDarkForestTargets ?? []).map((id) => resolveHandle(id));
+      const kilonovaHotspot = deriveKilonovaHotspotPlanet({
+        genesisSeedHex: state.genesisSeedHex,
+        epoch: state.epoch,
+        discoveredPlanets: state.discoveredPlanets,
+      });
 
       const combinedFeed = [...chainChronicles.slice(-32), ...recentExtFeed].slice(-48);
 
@@ -807,6 +813,7 @@ export class UnifiedRelayAndObservatoryHub {
         lightConeInFlightCount: state.lightConeQueue?.length ?? 0,
         lightConeFlights,
         exposedTargets,
+        kilonovaHotspot,
         childUniversesCount: cuTotal,
         childUniversesSig: currentCuSig,
         ...(hotChildUniverses !== undefined ? { childUniverses: hotChildUniverses } : {}),
@@ -1716,6 +1723,19 @@ export class UnifiedRelayAndObservatoryHub {
           time: seqTag,
           sender: resolveHandle(act.botId),
           text: `🌀 [维度迁跃] 穿越视界进入子宇宙 #${act.childUniverseId}！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'SCAN_GRAVITATIONAL_LENS') {
+        const targetDesc =
+          act.targetChildUniverseId !== undefined
+            ? `子宇宙 #${act.targetChildUniverseId}`
+            : act.targetPlanetIndex && act.targetPlanetIndex > 0
+              ? `系外行星 #${act.targetPlanetIndex}`
+              : '原初母星';
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.scannerBotId),
+          text: `🔭 [微引力透镜巡天] 耗能 500TJ 对 ${targetDesc} 发起爱因斯坦环光变扫描，显影潜伏巨构！`,
           root: rootShort,
         });
       }
@@ -2841,10 +2861,14 @@ function renderLiveObservatoryPage(): string {
           const exposedHtml = (j.exposedTargets || []).length > 0
             ? ' <span style="color:#f87171">｜ 🎯坐标暴露: ' + (j.exposedTargets || []).map(esc).join(', ') + '</span>'
             : '';
+          const kn = j.kilonovaHotspot;
+          const kilonovaHtml = kn
+            ? ' <span style="color:#fbbf24">｜ 💥千新星富矿热点: #' + Number(kn.planetIndex) + ' ' + esc(kn.nameZh || '') + ' (2.5×重核·余晖显影)</span>'
+            : '';
           document.getElementById('pulseBox').innerHTML =
             rkvAlertHtml +
             '<b>⚡ 纪元天象 [' + esc(p.event || 'CALM_SOLAR_EQUINOX') + ']</b> ' + esc(p.titleZh || '') +
-            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + exposedHtml + '</span>';
+            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + kilonovaHtml + exposedHtml + '</span>';
 
           renderRealmButtons(j);
           renderBotsLeaderboard(j);

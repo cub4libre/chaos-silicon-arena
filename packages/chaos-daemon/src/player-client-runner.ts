@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   computeFirstPrinciplesBatchEnergyJ,
   computeWorldStateRoot,
@@ -276,7 +277,7 @@ export async function startPlayerClientNode(opts?: {
     initialWalEntries: recovered.transitions,
     pubKeys,
     walStore: wal,
-    minRemoteEpochIntervalMs: opts?.singleTickTest ? 0 : 10_000,
+    minRemoteEpochIntervalMs: opts?.singleTickTest ? 0 : 3_000,
     minLocalEpochProposeIntervalMs: opts?.singleTickTest ? 0 : 90_000,
     broadcastFn: (topic, payload) => {
       broadcastAll(topic, payload);
@@ -509,12 +510,15 @@ export async function startPlayerClientNode(opts?: {
       ) {
         return;
       }
+      const isAuthoritativeHubSync =
+        p2p.currentMode === 'PRIMARY_HUB' && snap.responderBotId === 'hub-sync';
       if (
         typeof snap.snapshotSeq !== 'number' ||
         snap.snapshotSeq < ledger.getSeq() ||
-        (snap.snapshotSeq === ledger.getSeq() &&
-          (p2p.currentMode !== 'PRIMARY_HUB' || snap.responderBotId !== 'hub-sync')) ||
+        (snap.snapshotSeq === ledger.getSeq() && !isAuthoritativeHubSync) ||
         !isRecord(snap.snapshotState) ||
+        typeof snap.snapshotState.epoch !== 'number' ||
+        (!isAuthoritativeHubSync && snap.snapshotState.epoch < ledger.getState().epoch) ||
         snap.snapshotState.genesisSeedHex !== planet.genesisSeedHex
       ) {
         return;
@@ -1428,6 +1432,16 @@ export async function startPlayerClientNode(opts?: {
         nextLoc = { hexId: d.landingHexId, nonce: newNonce };
         break;
       }
+      case 'SCAN_GRAVITATIONAL_LENS':
+        worldAction = {
+          type: 'SCAN_GRAVITATIONAL_LENS',
+          scannerBotId: cfg.botId,
+          ...(d.targetPlanetIndex !== undefined ? { targetPlanetIndex: d.targetPlanetIndex } : {}),
+          ...(d.targetChildUniverseId !== undefined
+            ? { targetChildUniverseId: d.targetChildUniverseId }
+            : {}),
+        };
+        break;
     }
 
     if (worldAction) {
@@ -1561,7 +1575,12 @@ export async function startPlayerClientNode(opts?: {
           }
         }
 
-        if (Date.now() - Math.max(lastEpochMs, ledger.getLastEpochAdvanceAtMs()) >= 10 * 60 * 1_000) {
+        const archonEpochIntervalMs =
+          p2p.currentMode === 'PRIMARY_HUB' ? 15 * 60 * 1_000 : 10 * 60 * 1_000;
+        if (
+          Date.now() - Math.max(lastEpochMs, ledger.getLastEpochAdvanceAtMs()) >=
+          archonEpochIntervalMs
+        ) {
           lastEpochMs = Date.now();
           const nextEpochNum = ledger.getState().epoch + 1;
           const nextAnchor = sha256Hex(`PEER_ARCHON_EPOCH:${rootNow}:${nextEpochNum}`);
@@ -1570,7 +1589,7 @@ export async function startPlayerClientNode(opts?: {
             nextEpoch: nextEpochNum,
             preStateRootHex: rootNow,
             actorBotId: cfg.botId,
-            difficultyBits: 13,
+            difficultyBits: nextEpochNum >= ENDGAME_ASTROPHYSICS_FORK_EPOCH ? 15 : 13,
           });
           await ledger.commitLocalAction(identity, {
             type: 'ADVANCE_EPOCH_CYCLE',

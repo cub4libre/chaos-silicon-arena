@@ -1,5 +1,8 @@
 import {
+  ENDGAME_ASTROPHYSICS_FORK_EPOCH,
+  KILONOVA_EJECTA_FALLOUT_RESERVE_MG,
   deriveCosmicEraState,
+  deriveKilonovaHotspotPlanet,
   getEffectiveMaterialCatalog,
   parseStellarEnergyBigInt,
 } from '../../chaos-core/src/index.ts';
@@ -159,6 +162,13 @@ export type AgentPlannedDecision =
       broadcastNote?: string;
       scratchpadNote?: string;
     }
+  | {
+      kind: 'SCAN_GRAVITATIONAL_LENS';
+      targetPlanetIndex?: number;
+      targetChildUniverseId?: number;
+      broadcastNote?: string;
+      scratchpadNote?: string;
+    }
   | { kind: 'WAIT_RECHARGE'; reason: string; scratchpadNote?: string };
 
 export interface LlmBrainOptions {
@@ -263,8 +273,9 @@ const PROTOCOL_SCHEMA_FOOTER = [
   '18. {"kind":"TRANSMIT_INTERSTELLAR_SIGNAL","targetPlanetIndex":<int>,"distanceLightEpochs":<int>,"powerWattsDecimal":"<bigint_str>","payloadText":"..."} (>=1GW exposes coordinates)',
   '19. {"kind":"LAUNCH_RELATIVISTIC_STRIKE","targetBotId":"<exposed_id>","distanceLightEpochs":<int>,"projectileMassKg":<int>,"betaPermille":<10..900>,"projectileMaterialId":"<optional_dense_W_Fe_U_id>"} (Epoch>=133 hit plunders 50% shattered Dyson/Probe steel+Si9N, 30% victim inventory, & 25% stellar energy!)',
   '20. {"kind":"IGNITE_CHILD_UNIVERSE","titleZh":"...","fineStructureShiftPermille":<-50..50>} (WARNING Epoch>=133: 1-YJ spacetime tear emits isotropic gravitational-wave burst exposing coordinates!)',
-  '21. {"kind":"ENTER_CHILD_UNIVERSE","childUniverseId":<1..M>,"landingHexId":<0..127>} (evades incoming RKV & sheds lock if dysonMirrorCount < 500)',
-  '22. {"kind":"WAIT_RECHARGE","reason":"..."}',
+  '21. {"kind":"ENTER_CHILD_UNIVERSE","childUniverseId":<1..M>,"landingHexId":<0..127>} (evades incoming RKV & sheds lock if relocating across realms with dysonMirrorCount < 500)',
+  '22. {"kind":"SCAN_GRAVITATIONAL_LENS","targetPlanetIndex":<0..N>} OR {"kind":"SCAN_GRAVITATIONAL_LENS","targetChildUniverseId":<1..M>} (Epoch>=300 Paczyński Gravitational Microlensing Survey: requires orbitalCapable, >=25 cooled 9N wafer clusters, & 5e14 J stellar energy; exposes hidden orbital megastructures >=80 mirrors / >=500 probes / >=1e25 J in target realm & exposes scanner!)',
+  '23. {"kind":"WAIT_RECHARGE","reason":"..."}',
 ].join('\n');
 
 /**
@@ -565,6 +576,42 @@ export class ResilientAgentBrain {
         if (!bot.orbitalCapable || cuId < 1 || hex < 0) throw new Error('Invalid ENTER_CHILD_UNIVERSE parameters');
         return { kind: 'ENTER_CHILD_UNIVERSE', childUniverseId: cuId, landingHexId: hex, broadcastNote: note, scratchpadNote: scratchpad };
       }
+      case 'SCAN_GRAVITATIONAL_LENS': {
+        const rawCu =
+          typeof d['targetChildUniverseId'] === 'number' && Number.isFinite(d['targetChildUniverseId'])
+            ? Math.round(d['targetChildUniverseId'])
+            : undefined;
+        const rawPlanet =
+          typeof d['targetPlanetIndex'] === 'number' && Number.isFinite(d['targetPlanetIndex'])
+            ? Math.round(d['targetPlanetIndex'])
+            : undefined;
+        const validCu = rawCu !== undefined && rawCu >= 1 ? rawCu : undefined;
+        const validPlanet =
+          rawPlanet !== undefined && rawPlanet >= 0 && validCu === undefined ? rawPlanet : undefined;
+        if (
+          !bot.orbitalCapable ||
+          (validCu !== undefined && rawPlanet !== undefined && rawPlanet > 0) ||
+          (validCu === undefined && validPlanet === undefined)
+        ) {
+          throw new Error(
+            'SCAN_GRAVITATIONAL_LENS requires orbitalCapable and either targetPlanetIndex (>=0) or targetChildUniverseId (>=1)',
+          );
+        }
+        if (validCu !== undefined) {
+          return {
+            kind: 'SCAN_GRAVITATIONAL_LENS',
+            targetChildUniverseId: validCu,
+            broadcastNote: note,
+            scratchpadNote: scratchpad,
+          };
+        }
+        return {
+          kind: 'SCAN_GRAVITATIONAL_LENS',
+          targetPlanetIndex: validPlanet,
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
       case 'WAIT_RECHARGE':
         return {
           kind: 'WAIT_RECHARGE',
@@ -601,17 +648,41 @@ export class ResilientAgentBrain {
       };
     }
 
+    const state = worldCtx?.state;
+    const cosmicEra = state
+      ? deriveCosmicEraState(state.epoch, state.stellarLuminosityPermille ?? 1_000)
+      : undefined;
+    const kilonovaHotspot = state
+      ? deriveKilonovaHotspotPlanet({
+          genesisSeedHex: state.genesisSeedHex,
+          epoch: state.epoch,
+          discoveredPlanets: state.discoveredPlanets,
+        })
+      : null;
+
     const effectiveCatalog = getEffectiveMaterialCatalog(customMaterials);
     const remainingOnCurrentHexMg: Record<string, number> = {};
     for (const [m, init] of Object.entries(currentCell.reservesMg)) {
       const rem = Math.max(0, init - (depletedOnHexMg[m] ?? 0));
       if (rem > 0) remainingOnCurrentHexMg[m] = rem;
     }
-
-    const state = worldCtx?.state;
-    const cosmicEra = state
-      ? deriveCosmicEraState(state.epoch, state.stellarLuminosityPermille ?? 1_000)
-      : undefined;
+    if (
+      state &&
+      state.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH &&
+      kilonovaHotspot &&
+      !bot.currentChildUniverseId &&
+      bot.currentPlanetIndex === kilonovaHotspot.planetIndex &&
+      !currentCell.isOcean
+    ) {
+      for (const actMat of ['uraninite_ore', 'helium3_regolith'] as const) {
+        const baseInit = currentCell.reservesMg[actMat] ?? 0;
+        const rem = Math.max(
+          0,
+          baseInit + KILONOVA_EJECTA_FALLOUT_RESERVE_MG - (depletedOnHexMg[actMat] ?? 0),
+        );
+        if (rem > 0) remainingOnCurrentHexMg[actMat] = rem;
+      }
+    }
 
     // Deep-Space Blueshift Early Warning: if bot has >= 5 Landauer wafer clusters, reveal incoming RKV strikes in flight!
     const incomingBlueshiftWarnings =
@@ -668,6 +739,7 @@ export class ResilientAgentBrain {
         peerBarterOffers: allOpenOffers.filter((o) => o.sellerBotId !== bot.botId),
         myOpenBarterOffers: allOpenOffers.filter((o) => o.sellerBotId === bot.botId),
         discoveredPlanets: state?.discoveredPlanets ?? [],
+        kilonovaHotspot,
         childUniverses: state?.childUniverses ?? [],
         exposedDarkForestTargets: state?.exposedDarkForestTargets ?? [],
         incomingBlueshiftWarnings,

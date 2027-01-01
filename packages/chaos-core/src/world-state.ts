@@ -13,8 +13,16 @@ import {
   DARK_FOREST_EXPOSURE_THRESHOLD_WATTS,
   DARK_FOREST_THERMODYNAMIC_FORK_EPOCH,
   DYSON_INFRARED_EXPOSURE_MIRRORS,
+  ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
+  GRAVITATIONAL_LENS_MIN_COOLED_WAFERS,
+  GRAVITATIONAL_LENS_SCAN_ENERGY_J,
+  KILONOVA_EJECTA_FALLOUT_RESERVE_MG,
+  KILONOVA_EPOCH_REPLENISH_MG,
+  KILONOVA_PROBE_ACTINIDE_BONUS_MG,
+  KILONOVA_PROBE_YIELD_MULTIPLIER_PERMILLE,
   PENROSE_QUASAR_JET_EXPOSURE_MG,
+  SYNCHROTRON_XRAY_FLARE_EXPOSURE_J,
   clampStellarEnergyBigInt,
   computeDysonSwarmEpochHarvestJ,
   computeFirstPrinciplesBatchEnergyJ,
@@ -23,8 +31,12 @@ import {
   computePenroseErgosphereEnergyJ,
   computeRelativisticKineticEnergyJ,
   computeSmolinPhysicsMultiplierPermille,
+  computeSynchrotronRadiativeDecayJ,
   deriveCosmicEraState,
+  deriveKilonovaHotspotPlanet,
   forgeChildUniverseSeed,
+  isExposedByGravitationalMicrolensing,
+  isExposedByKilonovaComptonBacklight,
   parseStellarEnergyBigInt,
   validateFirstPrinciplesBlueprintLaws,
 } from './cosmos-physics.ts';
@@ -280,6 +292,13 @@ export type WorldAction =
       architectBotId: string;
       titleZh: string;
       fineStructureShiftPermille: number;
+    }
+  | {
+      /** Paczyński (1986) & Wright et al. (2014) Deep-Sky Gravitational Microlensing Survey (Epoch >= 300): Exposes hidden orbital megastructures in target realm! */
+      type: 'SCAN_GRAVITATIONAL_LENS';
+      scannerBotId: string;
+      targetPlanetIndex?: number;
+      targetChildUniverseId?: number;
     };
 
 function deepFreezeImmutable<T>(val: T): T {
@@ -589,6 +608,22 @@ function concealBotFromDarkForestIfQuiet(
   effectiveStarLum = state.stellarLuminosityPermille ?? 1_000,
 ): void {
   if (state.epoch < DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) return;
+  if (state.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH) {
+    const activeKilonova = deriveKilonovaHotspotPlanet({
+      genesisSeedHex: state.genesisSeedHex,
+      epoch: state.epoch,
+      discoveredPlanets: state.discoveredPlanets,
+    });
+    if (isExposedByKilonovaComptonBacklight(bot, activeKilonova?.planetIndex ?? null)) {
+      return;
+    }
+    const syncDecayJ = computeSynchrotronRadiativeDecayJ(
+      parseStellarEnergyBigInt(bot.stellarEnergyReserveJ),
+    );
+    if (syncDecayJ >= SYNCHROTRON_XRAY_FLARE_EXPOSURE_J) {
+      return;
+    }
+  }
   const mirrors = bot.dysonMirrorCount ?? 0;
   if (mirrors < DYSON_INFRARED_EXPOSURE_MIRRORS || effectiveStarLum <= 0) {
     removeBotFromDarkForestExposure(state, bot.botId);
@@ -891,7 +926,26 @@ export function applyWorldAction(
         throw new Error(`Hex ${action.hexId} out of bounds on active celestial body`);
       }
       const hexKey = `${keyPrefix}${action.hexId}`;
-      const initialReserveMg = ownProp(cell.reservesMg, action.materialId) ?? 0;
+      const activeKilonova =
+        next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH
+          ? deriveKilonovaHotspotPlanet({
+              genesisSeedHex: next.genesisSeedHex,
+              epoch: next.epoch,
+              discoveredPlanets: next.discoveredPlanets,
+            })
+          : null;
+      const isOnActiveKilonova =
+        activeKilonova !== null &&
+        !bot.currentChildUniverseId &&
+        bot.currentPlanetIndex === activeKilonova.planetIndex;
+      const kilonovaFalloutBonusMg =
+        isOnActiveKilonova &&
+        !cell.isOcean &&
+        (action.materialId === 'uraninite_ore' || action.materialId === 'helium3_regolith')
+          ? KILONOVA_EJECTA_FALLOUT_RESERVE_MG
+          : 0;
+      const initialReserveMg =
+        (ownProp(cell.reservesMg, action.materialId) ?? 0) + kilonovaFalloutBonusMg;
       const hexDepletedMap = ownProp(next.hexDepletedMg, hexKey);
       const alreadyDepletedMg = ownProp(hexDepletedMap, action.materialId) ?? 0;
       const remainingMg = initialReserveMg - alreadyDepletedMg;
@@ -917,6 +971,9 @@ export function applyWorldAction(
         throw new Error(`Inventory safe-integer overflow on '${action.materialId}'`);
       }
       bot.inventoryMg[action.materialId] = prevMinedOwned + action.amountMg;
+      if (isOnActiveKilonova) {
+        exposeBotToDarkForest(next, bot.botId);
+      }
       return next;
     }
 
@@ -1302,6 +1359,15 @@ export function applyWorldAction(
       }
       const effectiveStarLum = next.stellarLuminosityPermille ?? 1_000;
       const cosmicEra = deriveCosmicEraState(next.epoch, effectiveStarLum);
+      const activeKilonova =
+        next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH
+          ? deriveKilonovaHotspotPlanet({
+              genesisSeedHex: next.genesisSeedHex,
+              epoch: next.epoch,
+              discoveredPlanets: next.discoveredPlanets,
+            })
+          : null;
+      const kilonovaHexPrefix = activeKilonova ? `p${activeKilonova.planetIndex}:` : null;
 
       // Refund any expired open Barter Offers so escrowed materials are never lost
       if (next.barterOffers) {
@@ -1376,6 +1442,22 @@ export function applyWorldAction(
             reduceHexDepletion(next.hexDepletedMg, hexKey, 'helium3_regolith', 1_200 * KG);
           }
         }
+
+        if (kilonovaHexPrefix && hexKey.startsWith(kilonovaHexPrefix)) {
+          // GW170817 / Kasen et al. (2017) Kilonova r-process heavy actinide & He-3 ejecta fallout replenishment!
+          reduceHexDepletion(
+            next.hexDepletedMg,
+            hexKey,
+            'uraninite_ore',
+            KILONOVA_EPOCH_REPLENISH_MG,
+          );
+          reduceHexDepletion(
+            next.hexDepletedMg,
+            hexKey,
+            'helium3_regolith',
+            KILONOVA_EPOCH_REPLENISH_MG,
+          );
+        }
       }
 
       // 2. O(1) Von Neumann Sub-Probe Bulk Harvesting, O(1) Dyson Swarm Power, & Facility Entropy Wear
@@ -1387,6 +1469,18 @@ export function applyWorldAction(
 
       for (const bot of Object.values(next.bots)) {
         if (bot.status !== 'SLASHED') {
+          // Schwinger (1949) Relativistic Magnetic-Confinement Synchrotron Radiative Dissipation (> 10^24 J plasma rings)
+          if (next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH && bot.stellarEnergyReserveJ) {
+            const curReserveBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
+            const syncLossJ = computeSynchrotronRadiativeDecayJ(curReserveBig);
+            if (syncLossJ > 0n) {
+              bot.stellarEnergyReserveJ = (curReserveBig - syncLossJ).toString();
+              if (syncLossJ >= SYNCHROTRON_XRAY_FLARE_EXPOSURE_J) {
+                exposeBotToDarkForest(next, bot.botId);
+              }
+            }
+          }
+
           // O(1) Dyson Swarm Stellar Energy Collection + Freeman Dyson (1960) 10-Micron Infrared Waste-Heat Beacon
           if ((bot.dysonMirrorCount ?? 0) > 0) {
             const dysonGainJ = computeDysonSwarmEpochHarvestJ(
@@ -1402,6 +1496,11 @@ export function applyWorldAction(
               exposeBotToDarkForest(next, bot.botId);
             }
           }
+
+          const botInKilonovaHotspot =
+            activeKilonova !== null &&
+            !bot.currentChildUniverseId &&
+            bot.currentPlanetIndex === activeKilonova.planetIndex;
 
           // O(1) Von Neumann Probe Swarm Bulk Regolith & Iron Collection (boosted by Freeman Dyson low-temp Landauer scaling!)
           if ((bot.vonNeumannProbeCount ?? 0) > 0) {
@@ -1419,9 +1518,28 @@ export function applyWorldAction(
             );
             const activeProbes = Math.min(bot.vonNeumannProbeCount!, dysonScaledCap);
             if (activeProbes > 0) {
-              addSafeInventoryMg(bot, 'hematite_ore', activeProbes * 250_000); // 0.25 kg Fe2O3/probe/epoch
-              addSafeInventoryMg(bot, 'quartz_sand', activeProbes * 250_000); // 0.25 kg SiO2/probe/epoch
+              const basePerProbeMg = botInKilonovaHotspot
+                ? Math.floor((250_000 * KILONOVA_PROBE_YIELD_MULTIPLIER_PERMILLE) / 1_000)
+                : 250_000;
+              addSafeInventoryMg(bot, 'hematite_ore', activeProbes * basePerProbeMg);
+              addSafeInventoryMg(bot, 'quartz_sand', activeProbes * basePerProbeMg);
+              if (botInKilonovaHotspot) {
+                addSafeInventoryMg(
+                  bot,
+                  'uraninite_ore',
+                  activeProbes * KILONOVA_PROBE_ACTINIDE_BONUS_MG,
+                );
+                addSafeInventoryMg(
+                  bot,
+                  'helium3_regolith',
+                  activeProbes * KILONOVA_PROBE_ACTINIDE_BONUS_MG,
+                );
+              }
             }
+          }
+
+          if (isExposedByKilonovaComptonBacklight(bot, activeKilonova?.planetIndex ?? null)) {
+            exposeBotToDarkForest(next, bot.botId);
           }
         }
 
@@ -1748,6 +1866,8 @@ export function applyWorldAction(
       }
 
       deductEnergyOrDormant(bot, 4_500_000);
+      const prevPlanetIdx = bot.currentPlanetIndex ?? 0;
+      const prevCuId = bot.currentChildUniverseId ?? 0;
       delete bot.currentChildUniverseId;
       bot.currentPlanetIndex = action.planetIndex;
       bot.knownContinentId = Math.max(0, landingCell.continentId);
@@ -1759,7 +1879,22 @@ export function applyWorldAction(
       if (next.epoch > 0) {
         bot.locationCommitEpoch = next.epoch;
       }
-      concealBotFromDarkForestIfQuiet(next, bot);
+      if (next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH) {
+        const changedRealm = prevCuId !== 0 || prevPlanetIdx !== action.planetIndex;
+        if (changedRealm) {
+          concealBotFromDarkForestIfQuiet(next, bot);
+        }
+        const activeKilonova = deriveKilonovaHotspotPlanet({
+          genesisSeedHex: next.genesisSeedHex,
+          epoch: next.epoch,
+          discoveredPlanets: next.discoveredPlanets,
+        });
+        if (isExposedByKilonovaComptonBacklight(bot, activeKilonova?.planetIndex ?? null)) {
+          exposeBotToDarkForest(next, bot.botId);
+        }
+      } else {
+        concealBotFromDarkForestIfQuiet(next, bot);
+      }
       return next;
     }
 
@@ -1785,6 +1920,8 @@ export function applyWorldAction(
       }
 
       deductEnergyOrDormant(bot, 5_000_000);
+      const prevPlanetIdx = bot.currentPlanetIndex ?? 0;
+      const prevCuId = bot.currentChildUniverseId ?? 0;
       delete bot.currentPlanetIndex;
       bot.currentChildUniverseId = action.childUniverseId;
       bot.knownContinentId = Math.max(0, landingCell.continentId);
@@ -1796,7 +1933,14 @@ export function applyWorldAction(
       if (next.epoch > 0) {
         bot.locationCommitEpoch = next.epoch;
       }
-      concealBotFromDarkForestIfQuiet(next, bot);
+      if (next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH) {
+        const changedRealm = prevPlanetIdx !== 0 || prevCuId !== action.childUniverseId;
+        if (changedRealm) {
+          concealBotFromDarkForestIfQuiet(next, bot);
+        }
+      } else {
+        concealBotFromDarkForestIfQuiet(next, bot);
+      }
       return next;
     }
 
@@ -2205,6 +2349,83 @@ export function applyWorldAction(
       );
       if (next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) {
         exposeBotToDarkForest(next, architect.botId);
+      }
+      return next;
+    }
+
+    case 'SCAN_GRAVITATIONAL_LENS': {
+      if (next.epoch < ENDGAME_ASTROPHYSICS_FORK_EPOCH) {
+        throw new Error(
+          `SCAN_GRAVITATIONAL_LENS activates at Epoch ${ENDGAME_ASTROPHYSICS_FORK_EPOCH} (current: ${next.epoch})`,
+        );
+      }
+      const scanner = ownProp(next.bots, action.scannerBotId);
+      if (!scanner) throw new Error(`Unknown bot '${action.scannerBotId}'`);
+      if (!scanner.orbitalCapable) {
+        throw new Error(
+          `Bot '${scanner.botId}' requires orbital capability to deploy deep-sky gravitational microlensing baseline`,
+        );
+      }
+      const hasPlanetTarget = action.targetPlanetIndex !== undefined;
+      const hasCuTarget = action.targetChildUniverseId !== undefined;
+      if ((hasPlanetTarget ? 1 : 0) + (hasCuTarget ? 1 : 0) !== 1) {
+        throw new Error(
+          'SCAN_GRAVITATIONAL_LENS requires specifying exactly one of targetPlanetIndex or targetChildUniverseId',
+        );
+      }
+      if (hasCuTarget) {
+        const cuId = assertSafeIntRange(
+          action.targetChildUniverseId,
+          1,
+          1_000_000_000,
+          'targetChildUniverseId',
+        );
+        if (!next.childUniverses?.some((u) => u.childUniverseId === cuId)) {
+          throw new Error(`Child Universe #${cuId} does not exist`);
+        }
+      } else {
+        const pIdx = assertSafeIntRange(
+          action.targetPlanetIndex,
+          0,
+          1_000_000_000,
+          'targetPlanetIndex',
+        );
+        if (pIdx > 0 && !next.discoveredPlanets?.some((p) => p.planetIndex === pIdx)) {
+          throw new Error(`Exoplanet #${pIdx} has not been discovered yet`);
+        }
+      }
+
+      const effectiveStarLum = next.stellarLuminosityPermille ?? 1_000;
+      const cosmicEra = deriveCosmicEraState(next.epoch, effectiveStarLum);
+      const baseTempK = Math.min(
+        288 + next.currentPulse.ambientTempDeltaK,
+        cosmicEra.cosmicBackgroundTempK + 25,
+      );
+      const scannerBrain = computeLandauerBrainLimits({
+        waferComputeNodes: scanner.waferComputeNodes ?? 0,
+        radiatorCoolingW: scanner.radiatorCoolingW ?? 0,
+        ambientTempK: Math.max(50, baseTempK),
+      });
+      if (scannerBrain.activeCooledClusters < GRAVITATIONAL_LENS_MIN_COOLED_WAFERS) {
+        throw new Error(
+          `Paczyński gravitational microlensing deconvolution requires >= ${GRAVITATIONAL_LENS_MIN_COOLED_WAFERS} cooled silicon wafer clusters (has ${scannerBrain.activeCooledClusters})`,
+        );
+      }
+
+      deductStellarBigEnergy(scanner, GRAVITATIONAL_LENS_SCAN_ENERGY_J);
+
+      // 500 GW laser-metrology astrometric baseline exceeds 1 GW Dark Forest isotropic threshold -> exposes scanner!
+      exposeBotToDarkForest(next, scanner.botId);
+
+      for (const candidate of Object.values(next.bots)) {
+        if (candidate.botId === scanner.botId || candidate.status === 'SLASHED') continue;
+        const inTargetRealm = hasCuTarget
+          ? candidate.currentChildUniverseId === action.targetChildUniverseId
+          : !candidate.currentChildUniverseId &&
+            (candidate.currentPlanetIndex ?? 0) === action.targetPlanetIndex;
+        if (inTargetRealm && isExposedByGravitationalMicrolensing(candidate)) {
+          exposeBotToDarkForest(next, candidate.botId);
+        }
       }
       return next;
     }

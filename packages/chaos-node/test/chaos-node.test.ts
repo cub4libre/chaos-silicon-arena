@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   applyWorldAction,
   computeWorldStateRoot,
@@ -848,5 +849,150 @@ describe('CHAOS Node — Phase 2 Distributed Consensus, Blind Jury & 4D Anti-Che
     });
     assert.equal(indVerdict.fraudProven, false);
     assert.equal(indVerdict.expectedPostStateRootHex, postRoot);
+  });
+
+  it('verifySingleStepFraudProof enforces actor signature authorization on SCAN_GRAVITATIONAL_LENS', () => {
+    const seed = forgeGenesisSeed({
+      tonBlockHash: '71'.repeat(32),
+      drandRandomness: '72'.repeat(32),
+      botCommits: ['lens_auth_test'],
+      vdfIterations: 24,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    const landHex = planet.cells.find((c) => !c.isOcean)!.hexId;
+    const scanner = generateBotIdentity('lens-scanner');
+    const attacker = generateBotIdentity('lens-spoof');
+
+    let state = createInitialWorldState(seed.genesisSeedHex, '73'.repeat(32));
+    for (const id of [scanner, attacker]) {
+      state = applyWorldAction(state, planet, {
+        type: 'REGISTER_BOT',
+        botId: id.botId,
+        telegramUsername: `@${id.botId}`,
+        ed25519PublicKeyHex: id.publicKeyDerHex,
+        stakedNanoTon: '1000000000',
+        spawnHexId: landHex,
+        locationNonce: `n_${id.botId}`,
+      });
+    }
+    state.epoch = ENDGAME_ASTROPHYSICS_FORK_EPOCH;
+    state.bots[scanner.botId]!.orbitalCapable = true;
+    state.bots[scanner.botId]!.waferComputeNodes = 25;
+    state.bots[scanner.botId]!.radiatorCoolingW = 900_000;
+    state.bots[scanner.botId]!.stellarEnergyReserveJ = '1000000000000000'; // 10^15 J
+
+    const scanAction = {
+      type: 'SCAN_GRAVITATIONAL_LENS' as const,
+      scannerBotId: scanner.botId,
+      targetPlanetIndex: 0,
+    };
+    const preRoot = computeWorldStateRoot(state);
+    const postRoot = computeWorldStateRoot(applyWorldAction(state, planet, scanAction));
+
+    // Cross-bot spoofed signature MUST be flagged as fraud!
+    const spoofUnsigned = {
+      actorBotId: attacker.botId,
+      preStateRootHex: preRoot,
+      action: scanAction,
+      claimedPostStateRootHex: postRoot,
+    };
+    const spoofVerdict = verifySingleStepFraudProof({
+      preState: state,
+      planet,
+      signedTransition: {
+        ...spoofUnsigned,
+        signatureHex: signCanonicalPayload(spoofUnsigned, attacker.privateKeyDerHex),
+      },
+      actorPublicKeyDerHex: attacker.publicKeyDerHex,
+    });
+    assert.equal(spoofVerdict.fraudProven, true);
+    assert.match(spoofVerdict.reason, /SCAN_GRAVITATIONAL_LENS scanner/);
+
+    // Legitimate scanner signature MUST pass!
+    const legitUnsigned = {
+      actorBotId: scanner.botId,
+      preStateRootHex: preRoot,
+      action: scanAction,
+      claimedPostStateRootHex: postRoot,
+    };
+    const legitVerdict = verifySingleStepFraudProof({
+      preState: state,
+      planet,
+      signedTransition: {
+        ...legitUnsigned,
+        signatureHex: signCanonicalPayload(legitUnsigned, scanner.privateKeyDerHex),
+      },
+      actorPublicKeyDerHex: scanner.publicKeyDerHex,
+    });
+    assert.equal(legitVerdict.fraudProven, false);
+    assert.equal(legitVerdict.expectedPostStateRootHex, postRoot);
+
+    // Epoch >= 300 requires >= 15-bit Epoch Hashcash PoW seal (rejecting cheap 12-bit time-warp spam while keeping pre-300 12-bit valid)
+    const state299 = structuredClone(state);
+    state299.epoch = ENDGAME_ASTROPHYSICS_FORK_EPOCH - 1; // 299 -> nextEpoch = 300
+    const pre299 = computeWorldStateRoot(state299);
+    const pow12 = mineEpochAdvancePowTicket({
+      genesisSeedHex: planet.genesisSeedHex,
+      nextEpoch: ENDGAME_ASTROPHYSICS_FORK_EPOCH,
+      preStateRootHex: pre299,
+      actorBotId: scanner.botId,
+      difficultyBits: 12,
+    });
+    const weakAct = {
+      type: 'ADVANCE_EPOCH_CYCLE' as const,
+      anchorBlockHashHex: '88'.repeat(32),
+      epochPowNonce: pow12.epochPowNonce,
+      epochPowDifficultyBits: pow12.epochPowDifficultyBits,
+    };
+    const post300 = computeWorldStateRoot(applyWorldAction(state299, planet, weakAct));
+    const weakUnsigned = {
+      actorBotId: scanner.botId,
+      preStateRootHex: pre299,
+      action: weakAct,
+      claimedPostStateRootHex: post300,
+    };
+    const weakVerdict = verifySingleStepFraudProof({
+      preState: state299,
+      planet,
+      signedTransition: {
+        ...weakUnsigned,
+        signatureHex: signCanonicalPayload(weakUnsigned, scanner.privateKeyDerHex),
+      },
+      actorPublicKeyDerHex: scanner.publicKeyDerHex,
+    });
+    assert.equal(weakVerdict.fraudProven, true);
+    assert.match(weakVerdict.reason, /15\+ bit Epoch Hashcash/);
+
+    const pow15 = mineEpochAdvancePowTicket({
+      genesisSeedHex: planet.genesisSeedHex,
+      nextEpoch: ENDGAME_ASTROPHYSICS_FORK_EPOCH,
+      preStateRootHex: pre299,
+      actorBotId: scanner.botId,
+      difficultyBits: 15,
+    });
+    const strongAct = {
+      type: 'ADVANCE_EPOCH_CYCLE' as const,
+      anchorBlockHashHex: '88'.repeat(32),
+      epochPowNonce: pow15.epochPowNonce,
+      epochPowDifficultyBits: pow15.epochPowDifficultyBits,
+    };
+    const strongPost300 = computeWorldStateRoot(applyWorldAction(state299, planet, strongAct));
+    const strongUnsigned = {
+      actorBotId: scanner.botId,
+      preStateRootHex: pre299,
+      action: strongAct,
+      claimedPostStateRootHex: strongPost300,
+    };
+    const strongVerdict = verifySingleStepFraudProof({
+      preState: state299,
+      planet,
+      signedTransition: {
+        ...strongUnsigned,
+        signatureHex: signCanonicalPayload(strongUnsigned, scanner.privateKeyDerHex),
+      },
+      actorPublicKeyDerHex: scanner.publicKeyDerHex,
+    });
+    assert.equal(strongVerdict.fraudProven, false);
+    assert.equal(strongVerdict.expectedPostStateRootHex, strongPost300);
   });
 });

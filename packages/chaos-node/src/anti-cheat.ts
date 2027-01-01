@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import {
+  ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   applyWorldAction,
   canonicalJson,
@@ -144,6 +145,13 @@ export function verifyActionActorAuthorization(
         : {
             authorized: false,
             reason: `TRANSMIT_INTERSTELLAR_SIGNAL sender '${action.senderBotId}' != signer '${actorBotId}'`,
+          };
+    case 'SCAN_GRAVITATIONAL_LENS':
+      return action.scannerBotId === actorBotId
+        ? { authorized: true }
+        : {
+            authorized: false,
+            reason: `SCAN_GRAVITATIONAL_LENS scanner '${action.scannerBotId}' != signer '${actorBotId}'`,
           };
     case 'LAUNCH_RELATIVISTIC_STRIKE':
       return action.attackerBotId === actorBotId
@@ -480,18 +488,23 @@ export function verifySingleStepFraudProof(params: {
       };
     }
   } else if (signedTransition.action.type === 'ADVANCE_EPOCH_CYCLE') {
-    const okEpochPow = verifyEpochAdvancePowTicket({
-      genesisSeedHex: preState.genesisSeedHex,
-      nextEpoch: preState.epoch + 1,
-      preStateRootHex: actualPreRoot,
-      actorBotId: signedTransition.actorBotId,
-      powNonce: signedTransition.action.epochPowNonce ?? '',
-      difficultyBits: signedTransition.action.epochPowDifficultyBits ?? 0,
-    });
+    const nextEpoch = preState.epoch + 1;
+    const minRequiredBits = nextEpoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH ? 15 : 12;
+    const claimedBits = signedTransition.action.epochPowDifficultyBits ?? 0;
+    const okEpochPow =
+      claimedBits >= minRequiredBits &&
+      verifyEpochAdvancePowTicket({
+        genesisSeedHex: preState.genesisSeedHex,
+        nextEpoch,
+        preStateRootHex: actualPreRoot,
+        actorBotId: signedTransition.actorBotId,
+        powNonce: signedTransition.action.epochPowNonce ?? '',
+        difficultyBits: claimedBits,
+      });
     if (!okEpochPow) {
       return {
         fraudProven: true,
-        reason: 'ADVANCE_EPOCH_CYCLE missing valid 12+ bit Epoch Hashcash work seal (anti-time-warp protection)',
+        reason: `ADVANCE_EPOCH_CYCLE missing valid ${minRequiredBits}+ bit Epoch Hashcash work seal (anti-time-warp protection)`,
       };
     }
   }

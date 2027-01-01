@@ -4,18 +4,22 @@ import {
   CHILD_UNIVERSE_IGNITION_ENERGY_J,
   DARK_FOREST_THERMODYNAMIC_FORK_EPOCH,
   DYSON_INFRARED_EXPOSURE_MIRRORS,
+  ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   GENESIS_CORE_FACILITY,
   GENESIS_PUBLIC_BLUEPRINTS,
+  GRAVITATIONAL_LENS_SCAN_ENERGY_J,
   MATERIAL_CATALOG,
   PENROSE_QUASAR_JET_EXPOSURE_MG,
   applyWorldAction,
   canonicalJson,
   cloneWorldStateCow,
+  computeSynchrotronRadiativeDecayJ,
   computeTransportEnergyJ,
   computeWorldStateRoot,
   createInitialWorldState,
   deriveCosmicEraState,
+  deriveKilonovaHotspotPlanet,
   forgeGenesisSeed,
   freezeWorldStateCatalogs,
   generateChildUniverseTopology,
@@ -1838,5 +1842,292 @@ describe('CHAOS Core — Phase 1 Deterministic Genesis & Physics Engine', () => 
       state.blueprints['charcoal_pyrolysis'],
       'Immutable blueprint entries should be reference-shared across CoW clones',
     );
+  });
+
+  it('Epoch >= 300 Endgame Astrophysics Laws: pre-300 invariance, Schwinger synchrotron decay, Paczyński microlensing survey, and GW170817 Kilonova hotspots', () => {
+    const seed = forgeGenesisSeed({
+      tonBlockHash: '31'.repeat(32),
+      drandRandomness: '42'.repeat(32),
+      botCommits: ['endgame_astrophysics_commit'],
+      vdfIterations: 32,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 64);
+    const landHex = planet.cells.find((c) => !c.isOcean && c.continentId === 0)!.hexId;
+
+    let state = createInitialWorldState(seed.genesisSeedHex, '99'.repeat(32));
+    for (const id of ['hoarder', 'camper', 'fledgling', 'hunter']) {
+      const regPow = mineRegistrationPowTicket({
+        genesisSeedHex: seed.genesisSeedHex,
+        botId: id,
+        ed25519PublicKeyHex: 'aa'.repeat(32),
+        difficultyBits: 12,
+      });
+      state = applyWorldAction(state, planet, {
+        type: 'REGISTER_BOT',
+        botId: id,
+        telegramUsername: `@${id}`,
+        ed25519PublicKeyHex: 'aa'.repeat(32),
+        stakedNanoTon: '1000000000',
+        spawnHexId: landHex,
+        locationNonce: `n_${id}_0`,
+        powNonce: regPow.powNonce,
+        powDifficultyBits: regPow.difficultyBits,
+      });
+      state.bots[id]!.orbitalCapable = true;
+      state.bots[id]!.energyJ = 5_000_000;
+      state.bots[id]!.maxBatteryJ = 10_000_000;
+    }
+
+    state.discoveredPlanets = [
+      {
+        planetIndex: 1,
+        planetSeedHex: '11'.repeat(32),
+        nameZh: '千新星试验星一号',
+        pioneerBotId: 'hunter',
+        discoveredAtEpoch: 200,
+        archetype: 'VOLCANIC_FORGE_WORLD',
+      },
+      {
+        planetIndex: 2,
+        planetSeedHex: '22'.repeat(32),
+        nameZh: '千新星试验星二号',
+        pioneerBotId: 'hunter',
+        discoveredAtEpoch: 210,
+        archetype: 'CRYO_VOLATILE_MOON',
+      },
+    ];
+    state.childUniverses = [
+      {
+        childUniverseId: 1,
+        universeDepth: 1,
+        childGenesisSeedHex: 'c1'.repeat(32),
+        titleZh: '潜伏子宇宙一号',
+        architectBotId: 'camper',
+        ignitedAtEpoch: 220,
+        fineStructureShiftPermille: 0,
+        energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
+      },
+      {
+        childUniverseId: 2,
+        universeDepth: 1,
+        childGenesisSeedHex: 'c2'.repeat(32),
+        titleZh: '避险子宇宙二号',
+        architectBotId: 'camper',
+        ignitedAtEpoch: 225,
+        fineStructureShiftPermille: 0,
+        energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
+      },
+    ];
+
+    // Setup Hoarder (5e28 J), Stealth Camper (480 Dyson mirrors in Child Universe #1), Fledgling (10 mirrors in CU #1), & Hunter (25 cooled wafers)
+    const initialHoardJ = 50_000_000_000_000_000_000_000_000_000n; // 5 * 10^28 J
+    state.bots['hoarder']!.stellarEnergyReserveJ = initialHoardJ.toString();
+    state.bots['fledgling']!.stellarEnergyReserveJ = CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(); // 10^24 J superconducting threshold
+    state.bots['fledgling']!.dysonMirrorCount = 10;
+    state.bots['fledgling']!.vonNeumannProbeCount = 50;
+    state.bots['camper']!.dysonMirrorCount = 480; // < 500 IR limit!
+    state.bots['camper']!.stellarEnergyReserveJ = '10000000000000000000000'; // 10^22 J
+
+    state.bots['hunter']!.waferComputeNodes = 25;
+    state.bots['hunter']!.radiatorCoolingW = 900_000; // Cools all 25 clusters easily
+    state.bots['hunter']!.stellarEnergyReserveJ = '2000000000000000'; // 2 * 10^15 J (2,000 TJ)
+
+    const cu1Topo = generateChildUniverseTopology('c1'.repeat(32), 128);
+    const cu1LandA = cu1Topo.cells.find((c) => !c.isOcean)!.hexId;
+    const cu1LandB = cu1Topo.cells.find((c) => !c.isOcean && c.hexId !== cu1LandA)!.hexId;
+    const cu2Topo = generateChildUniverseTopology('c2'.repeat(32), 128);
+    const cu2Land = cu2Topo.cells.find((c) => !c.isOcean)!.hexId;
+
+    // 1. Pre-Fork Invariance at Epoch 298 -> 299 (< ENDGAME_ASTROPHYSICS_FORK_EPOCH = 300)
+    state.epoch = ENDGAME_ASTROPHYSICS_FORK_EPOCH - 2; // 298
+    state = applyWorldAction(state, planet, {
+      type: 'ENTER_CHILD_UNIVERSE',
+      botId: 'camper',
+      childUniverseId: 1,
+      landingHexId: cu1LandA,
+      newLocationNonce: 'camper_cu1_a',
+    });
+    state = applyWorldAction(state, planet, {
+      type: 'ENTER_CHILD_UNIVERSE',
+      botId: 'fledgling',
+      childUniverseId: 1,
+      landingHexId: cu1LandA,
+      newLocationNonce: 'fledg_cu1_a',
+    });
+    assert.equal(
+      deriveKilonovaHotspotPlanet({
+        genesisSeedHex: state.genesisSeedHex,
+        epoch: state.epoch,
+        discoveredPlanets: state.discoveredPlanets,
+      }),
+      null,
+    );
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'SCAN_GRAVITATIONAL_LENS',
+          scannerBotId: 'hunter',
+          targetChildUniverseId: 1,
+        }),
+      /activates at Epoch 300/,
+    );
+    state = applyWorldAction(state, planet, {
+      type: 'ADVANCE_EPOCH_CYCLE',
+      anchorBlockHashHex: 'ab'.repeat(32),
+    });
+    assert.equal(state.epoch, 299);
+    assert.equal(
+      state.bots['hoarder']!.stellarEnergyReserveJ,
+      initialHoardJ.toString(),
+      'Pre-300 MUST NOT apply Schwinger synchrotron decay',
+    );
+    assert.ok(!state.exposedDarkForestTargets?.includes('hoarder'));
+
+    // 2. Crossing Epoch 300: Schwinger Synchrotron Decay & X-Ray Flare Exposure activate!
+    state = applyWorldAction(state, planet, {
+      type: 'ADVANCE_EPOCH_CYCLE',
+      anchorBlockHashHex: 'cd'.repeat(32),
+    });
+    assert.equal(state.epoch, ENDGAME_ASTROPHYSICS_FORK_EPOCH);
+    const expectedLossJ = computeSynchrotronRadiativeDecayJ(initialHoardJ);
+    assert.ok(expectedLossJ > 0n);
+    assert.equal(
+      state.bots['hoarder']!.stellarEnergyReserveJ,
+      (initialHoardJ - expectedLossJ).toString(),
+    );
+    assert.ok(
+      state.exposedDarkForestTargets?.includes('hoarder'),
+      '5e28 J plasma ring radiating > 10^25 J synchrotron X-rays MUST expose hoarder',
+    );
+    assert.equal(
+      computeSynchrotronRadiativeDecayJ(CHILD_UNIVERSE_IGNITION_ENERGY_J),
+      0n,
+      '10^24 J superconducting reserve MUST suffer 0 synchrotron loss',
+    );
+
+    // 3. Paczyński Gravitational Microlensing Survey (`SCAN_GRAVITATIONAL_LENS`) exposes 480-mirror stealth camper!
+    assert.ok(!state.exposedDarkForestTargets?.includes('camper'));
+    state = applyWorldAction(state, planet, {
+      type: 'SCAN_GRAVITATIONAL_LENS',
+      scannerBotId: 'hunter',
+      targetChildUniverseId: 1,
+    });
+    assert.equal(
+      state.bots['hunter']!.stellarEnergyReserveJ,
+      (2_000_000_000_000_000n - GRAVITATIONAL_LENS_SCAN_ENERGY_J).toString(),
+    );
+    assert.ok(
+      state.exposedDarkForestTargets?.includes('camper'),
+      '480-mirror stealth camper in CU #1 MUST be exposed by gravitational microlensing!',
+    );
+    assert.ok(
+      state.exposedDarkForestTargets?.includes('hunter'),
+      'Active 500 GW laser-metrology baseline scanner MUST also expose itself!',
+    );
+    assert.ok(
+      !state.exposedDarkForestTargets?.includes('fledgling'),
+      'Low-mass 10-mirror / 50-probe fledgling MUST remain below microlensing cross-section!',
+    );
+
+    // Anti-Scrubbing: hopping onto another hex inside the SAME Child Universe #1 MUST NOT clear exposure!
+    state.bots['camper']!.energyJ = 8_000_000;
+    state = applyWorldAction(state, planet, {
+      type: 'ENTER_CHILD_UNIVERSE',
+      botId: 'camper',
+      childUniverseId: 1,
+      landingHexId: cu1LandB,
+      newLocationNonce: 'camper_cu1_b',
+    });
+    assert.ok(
+      state.exposedDarkForestTargets?.includes('camper'),
+      'Same-realm hop MUST NOT scrub microlensing Dark Forest exposure!',
+    );
+
+    // Cross-Realm Evasion: genuinely migrating to Child Universe #2 DOES evade the old sector lock!
+    state.bots['camper']!.energyJ = 8_000_000;
+    state = applyWorldAction(state, planet, {
+      type: 'ENTER_CHILD_UNIVERSE',
+      botId: 'camper',
+      childUniverseId: 2,
+      landingHexId: cu2Land,
+      newLocationNonce: 'camper_cu2',
+    });
+    assert.ok(
+      !state.exposedDarkForestTargets?.includes('camper'),
+      'Cross-realm migration into quiet Child Universe #2 MUST shed old lock!',
+    );
+
+    // 4. GW170817 Kilonova r-Process Hotspot: stable 10-epoch window, actinide mining fallout, 2.5x probe yield & Compton backlight!
+    const hotspot300 = deriveKilonovaHotspotPlanet({
+      genesisSeedHex: state.genesisSeedHex,
+      epoch: 300,
+      discoveredPlanets: state.discoveredPlanets,
+    });
+    assert.ok(hotspot300 !== null);
+    const midWindowPlanets = [
+      ...state.discoveredPlanets!,
+      {
+        planetIndex: 3,
+        planetSeedHex: '33'.repeat(32),
+        nameZh: '窗口中途新发现星',
+        pioneerBotId: 'hunter',
+        discoveredAtEpoch: 304,
+        archetype: 'HIGH_GRAVITY_METALLIC' as const,
+      },
+    ];
+    const hotspot307 = deriveKilonovaHotspotPlanet({
+      genesisSeedHex: state.genesisSeedHex,
+      epoch: 307,
+      discoveredPlanets: midWindowPlanets,
+    });
+    assert.deepEqual(
+      hotspot307,
+      hotspot300,
+      'Active Kilonova Hotspot MUST stay locked across its 10-epoch window [300..309]',
+    );
+
+    const knExo = state.discoveredPlanets!.find((p) => p.planetIndex === hotspot300!.planetIndex)!;
+    const knTopo = generateExoplanetTopology(knExo.planetSeedHex, knExo.archetype, 128);
+    const knLandHex = knTopo.cells.find((c) => !c.isOcean)!.hexId;
+
+    // Fledgling (10 mirrors, 50 probes — below fleet backlight threshold!) lands on Kilonova Hotspot to mine r-process Uraninite!
+    state.bots['fledgling']!.waferComputeNodes = 1;
+    state.bots['fledgling']!.radiatorCoolingW = 50_000;
+    state.bots['fledgling']!.energyJ = 8_000_000;
+    state = applyWorldAction(state, planet, {
+      type: 'COLONIZE_EXOPLANET',
+      botId: 'fledgling',
+      planetIndex: knExo.planetIndex,
+      landingHexId: knLandHex,
+      newLocationNonce: 'fledg_kn_land',
+    });
+    assert.ok(!state.exposedDarkForestTargets?.includes('fledgling'));
+
+    // Surface mining Uraninite from the +5,000 kg Kilonova ejecta blanket succeeds even on VOLCANIC_FORGE_WORLD / CRYO_VOLATILE_MOON & Compton-backlights miner!
+    state = applyWorldAction(state, planet, {
+      type: 'MINE_RESOURCE',
+      botId: 'fledgling',
+      hexId: knLandHex,
+      locationNonce: 'fledg_kn_land',
+      materialId: 'uraninite_ore',
+      amountMg: 10_000_000, // 10 kg UO2
+    });
+    assert.equal(state.bots['fledgling']!.inventoryMg['uraninite_ore'], 10_000_000);
+    assert.ok(
+      state.exposedDarkForestTargets?.includes('fledgling'),
+      'Mining inside active Kilonova gamma-ray afterglow MUST expose miner!',
+    );
+
+    // Advance Epoch 300 -> 301: 50 active Von Neumann probes on Kilonova Hotspot harvest 2.5x Fe/Si (625g/probe) + 50g/probe UO2 & He-3!
+    const preU = state.bots['fledgling']!.inventoryMg['uraninite_ore'] ?? 0;
+    const preHe = state.bots['fledgling']!.inventoryMg['helium3_regolith'] ?? 0;
+    const preFe = state.bots['fledgling']!.inventoryMg['hematite_ore'] ?? 0;
+    state = applyWorldAction(state, planet, {
+      type: 'ADVANCE_EPOCH_CYCLE',
+      anchorBlockHashHex: 'ef'.repeat(32),
+    });
+    assert.equal(state.bots['fledgling']!.inventoryMg['hematite_ore']! - preFe, 50 * 625_000);
+    assert.equal(state.bots['fledgling']!.inventoryMg['uraninite_ore']! - preU, 50 * 50_000);
+    assert.equal(state.bots['fledgling']!.inventoryMg['helium3_regolith']! - preHe, 50 * 50_000);
   });
 });

@@ -200,6 +200,9 @@ export class DistributedLedgerCoordinator {
             if (!check.fraudProven && check.expectedPostStateRootHex !== undefined) {
               const before = cloneWorldStateCow(this.state);
               this.state = applyWorldAction(this.state, this.planet, entry.transition.action);
+              if (entry.transition.action.type === 'ADVANCE_EPOCH_CYCLE') {
+                this.lastEpochAdvanceAtMs = Date.now();
+              }
               this.seq = entry.seq;
               this.pubKeys.set(entry.transition.actorBotId, enforcedPub);
               const persisted = await this.walStore.appendVerifiedTransition(
@@ -319,15 +322,6 @@ export class DistributedLedgerCoordinator {
       const tr = (wrapper.transition ?? rawPayload) as SignedStateTransition;
       if (!isRecord(tr) || typeof tr.actorBotId !== 'string' || !isRecord(tr.action)) return;
 
-      // Anti-Time-Warp Cadence Gate: throttle rapid-fire remote ADVANCE_EPOCH_CYCLE floods on live P2P!
-      if (
-        tr.action.type === 'ADVANCE_EPOCH_CYCLE' &&
-        this.minRemoteEpochIntervalMs > 0 &&
-        Date.now() - this.lastEpochAdvanceAtMs < this.minRemoteEpochIntervalMs
-      ) {
-        return;
-      }
-
       // Always enforce already-registered WorldState public key over untrusted wire `actorPublicKeyDerHex`!
       const registeredBotPub = this.state.bots[tr.actorBotId]?.ed25519PublicKeyHex;
       const pubKey =
@@ -359,6 +353,17 @@ export class DistributedLedgerCoordinator {
       );
       if (isValidRegisteredSig && incomingSeq > this.maxObservedRemoteSeq) {
         this.maxObservedRemoteSeq = incomingSeq;
+      }
+
+      // Anti-Time-Warp Flood Gate: only throttle forward sequential (`incomingSeq > this.seq`) rapid-fire floods,
+      // NEVER dropping same-seq (`incomingSeq <= this.seq`) tie-breaker packets so honest concurrent Archons always converge!
+      if (
+        incomingSeq > this.seq &&
+        tr.action.type === 'ADVANCE_EPOCH_CYCLE' &&
+        this.minRemoteEpochIntervalMs > 0 &&
+        Date.now() - this.lastEpochAdvanceAtMs < this.minRemoteEpochIntervalMs
+      ) {
+        return;
       }
 
       // Case 1: Exact next sequential transition (Fast Path)
@@ -489,6 +494,8 @@ export class DistributedLedgerCoordinator {
         if (!displaced.localSigner) continue;
         const signer = displaced.localSigner;
         const candidateAction = displaced.entry.transition.action;
+        // Never re-sign a displaced ADVANCE_EPOCH_CYCLE onto a changed preStateRootHex (its PoW nonce is bound to the old preStateRootHex!)
+        if (candidateAction.type === 'ADVANCE_EPOCH_CYCLE') continue;
         const origSeq = displaced.originSeq ?? displaced.seq;
         const actionFingerprint = `${signer.botId}:${sha256Hex(canonicalJson(candidateAction))}`;
         const intentKey = displaced.localIntentKey ?? `${origSeq}:${actionFingerprint}`;
@@ -518,6 +525,15 @@ export class DistributedLedgerCoordinator {
           };
           const signatureHex = signCanonicalPayload(unsigned, signer.privateKeyDerHex);
           const reSigned: SignedStateTransition = { ...unsigned, signatureHex };
+          const reCheck = verifySingleStepFraudProof({
+            preState: workingState,
+            planet: this.planet,
+            signedTransition: reSigned,
+            actorPublicKeyDerHex: signer.publicKeyDerHex,
+          });
+          if (reCheck.fraudProven || reCheck.expectedPostStateRootHex === undefined) {
+            continue;
+          }
           workingSeq += 1;
           workingState = postState;
 
@@ -688,6 +704,9 @@ export class DistributedLedgerCoordinator {
                 entry: item.entry,
               });
               this.walEntries.push(item.entry);
+              if (item.entry.transition.action.type === 'ADVANCE_EPOCH_CYCLE') {
+                this.lastEpochAdvanceAtMs = Date.now();
+              }
               this.pubKeys.set(
                 item.entry.transition.actorBotId,
                 item.entry.actorPublicKeyDerHex,
@@ -703,6 +722,7 @@ export class DistributedLedgerCoordinator {
               if (!displaced.localSigner) continue;
               const signer = displaced.localSigner;
               const candidateAction = displaced.entry.transition.action;
+              if (candidateAction.type === 'ADVANCE_EPOCH_CYCLE') continue;
               const origSeq = displaced.originSeq ?? displaced.seq;
               const actionFingerprint = `${signer.botId}:${sha256Hex(canonicalJson(candidateAction))}`;
               const intentKey = displaced.localIntentKey ?? `${origSeq}:${actionFingerprint}`;
@@ -731,6 +751,15 @@ export class DistributedLedgerCoordinator {
                 };
                 const sig = signCanonicalPayload(unsigned, signer.privateKeyDerHex);
                 const reSigned: SignedStateTransition = { ...unsigned, signatureHex: sig };
+                const reCheck = verifySingleStepFraudProof({
+                  preState: workingState,
+                  planet: this.planet,
+                  signedTransition: reSigned,
+                  actorPublicKeyDerHex: signer.publicKeyDerHex,
+                });
+                if (reCheck.fraudProven || reCheck.expectedPostStateRootHex === undefined) {
+                  continue;
+                }
                 workingSeq += 1;
                 workingState = postState;
                 const reEntry: WalEntry = {

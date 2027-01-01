@@ -13,6 +13,7 @@ import { sha256Hex } from './crypto-seed.ts';
 import type {
   BotPhysicalState,
   CosmicEra,
+  DiscoveredPlanetRecord,
   ElementSymbol,
   MaterialSpec,
   RecipeBlueprint,
@@ -40,6 +41,54 @@ export const DARK_FOREST_THERMODYNAMIC_FORK_EPOCH = 133;
  * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 141).
  */
 export const FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH = 141;
+
+/**
+ * Hard-fork Epoch activation height for Infinite-Endgame Relativistic Astrophysics Laws:
+ * 1. Larmor (1897) & Schwinger (1949, Phys. Rev. 75, 1912) Magnetic-Confinement Synchrotron Radiative Dissipation;
+ * 2. Paczyński (1986, ApJ 304, 1) & Wright et al. (2014, ApJ 792, 26) Gravitational Microlensing & Transit Survey;
+ * 3. LIGO/Virgo GW170817 (PRL 2017) & Kasen et al. (Nature 551, 80, 2017) Binary Neutron-Star Kilonova r-Process Hotspots.
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 300).
+ */
+export const ENDGAME_ASTROPHYSICS_FORK_EPOCH = 300;
+
+/**
+ * Schwinger (1949) Superconducting Magnetic-Confinement Zero-Loss Threshold:
+ * Reserves up to 1 Yottajoule (10^24 J, matching Matrioshka Child-Universe ignition singularity capacity)
+ * can be stored in solid-state superconducting coils with zero relativistic synchrotron loss.
+ * Hyper-dense relativistic plasma rings above 10^24 J radiate 8‰ (0.8%) of excess energy per Epoch;
+ * if synchrotron X-ray/gamma dissipation reaches >= 10^25 J/epoch, it pierces interstellar dust and exposes coordinates!
+ */
+export const SYNCHROTRON_ZERO_LOSS_RESERVE_THRESHOLD_J = 1_000_000_000_000_000_000_000_000n;
+export const SYNCHROTRON_DECAY_PERMILLE = 8n;
+export const SYNCHROTRON_XRAY_FLARE_EXPOSURE_J = 10_000_000_000_000_000_000_000_000n;
+
+/**
+ * Paczyński (1986) & Wright et al. (2014) Deep-Sky Gravitational Microlensing & Transit Photometry Survey:
+ * - Requires >= 25 actively cooled Landauer 9N silicon wafer clusters for real-time Einstein-ring light-curve deconvolution;
+ * - Consumes 5 * 10^14 J (500 TJ = 500 GW spaceborne laser-metrology astrometric interferometer over 1,000 s);
+ * - Resolves any non-slashed orbital complex inside the target realm whose macroscopic mass/occultation cross-section meets:
+ *   >= 80 Dyson mirrors, >= 500 Von Neumann asteroid probes, or >= 10^25 J localized mass-energy (E/c^2 >= 1.11e8 kg).
+ */
+export const GRAVITATIONAL_LENS_SCAN_ENERGY_J = 500_000_000_000_000n;
+export const GRAVITATIONAL_LENS_MIN_COOLED_WAFERS = 25;
+export const GRAVITATIONAL_LENS_DYSON_CROSS_SECTION_MIRRORS = 80;
+export const GRAVITATIONAL_LENS_SWARM_CROSS_SECTION_PROBES = 500;
+export const GRAVITATIONAL_LENS_MASS_EQUIV_RESERVE_J = 10_000_000_000_000_000_000_000_000n;
+
+/**
+ * LIGO/Virgo GW170817 (2017) & Kasen et al. (Nature 2017) Binary Neutron-Star Merger Kilonova r-Process Hotspot:
+ * - Rotates deterministically every 10 Epochs across discovered exoplanets;
+ * - Deposits 5,000 kg/hex surface r-process uraninite & He-3 ejecta blanket (+800 kg/hex/epoch replenishment);
+ * - Boosts resident Von Neumann probe iron/silicate yield to 2.5x and adds +50,000 mg uraninite + 50,000 mg He-3 per probe/epoch;
+ * - Intense lanthanide/actinide gamma-ray afterglow (~10^34 W) Compton-backlights surface miners and fleets (>=50 mirrors or >=200 probes).
+ */
+export const KILONOVA_ROTATION_WINDOW_EPOCHS = 10;
+export const KILONOVA_EJECTA_FALLOUT_RESERVE_MG = 5_000_000_000;
+export const KILONOVA_EPOCH_REPLENISH_MG = 800_000_000;
+export const KILONOVA_PROBE_YIELD_MULTIPLIER_PERMILLE = 2_500;
+export const KILONOVA_PROBE_ACTINIDE_BONUS_MG = 50_000;
+export const KILONOVA_BACKLIGHT_EXPOSURE_MIRRORS = 50;
+export const KILONOVA_BACKLIGHT_EXPOSURE_PROBES = 200;
 
 /**
  * Gibbs Entropy-of-Mixing & Linde Cryogenic Air Separation Minimum Specific Work (Gibbs 1876; Smith & Klosek 2001):
@@ -632,4 +681,104 @@ export function isIndustrializedJurorBot(bot: BotPhysicalState | undefined): boo
     if (fac && fac.maxTempK >= 1_400) return true;
   }
   return false;
+}
+
+/**
+ * Computes relativistic magnetic-confinement synchrotron radiative energy loss per Epoch (Schwinger 1949, Phys. Rev. 75, 1912)
+ * in exact BigInt Joules: 0 J at or below 10^24 J superconducting threshold; 8‰ (0.8%) of excess plasma reserve above 10^24 J.
+ */
+export function computeSynchrotronRadiativeDecayJ(reserveJ: bigint): bigint {
+  if (reserveJ <= SYNCHROTRON_ZERO_LOSS_RESERVE_THRESHOLD_J) return 0n;
+  return (
+    ((reserveJ - SYNCHROTRON_ZERO_LOSS_RESERVE_THRESHOLD_J) * SYNCHROTRON_DECAY_PERMILLE) / 1_000n
+  );
+}
+
+/**
+ * Paczyński (1986) Gravitational Microlensing & Transit Photometry Cross-Section Detector:
+ * Returns true if a civilization in the surveyed realm possesses macroscopic orbital megastructures or mass-energy density
+ * detectable via Einstein-ring deflection / stellar occultation curves even when mid-infrared Dyson waste heat is throttled < 500 mirrors.
+ */
+export function isExposedByGravitationalMicrolensing(
+  bot: Pick<
+    BotPhysicalState,
+    'status' | 'dysonMirrorCount' | 'vonNeumannProbeCount' | 'stellarEnergyReserveJ'
+  >,
+): boolean {
+  if (bot.status === 'SLASHED') return false;
+  if ((bot.dysonMirrorCount ?? 0) >= GRAVITATIONAL_LENS_DYSON_CROSS_SECTION_MIRRORS) return true;
+  if ((bot.vonNeumannProbeCount ?? 0) >= GRAVITATIONAL_LENS_SWARM_CROSS_SECTION_PROBES) return true;
+  const reserveBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
+  return reserveBig >= GRAVITATIONAL_LENS_MASS_EQUIV_RESERVE_J;
+}
+
+export interface ActiveKilonovaHotspot {
+  planetIndex: number;
+  nameZh: string;
+  archetype: DiscoveredPlanetRecord['archetype'];
+  windowStartEpoch: number;
+  windowEndEpoch: number;
+}
+
+/**
+ * Deterministically derives the active Binary Neutron-Star Merger Kilonova r-Process Hotspot Exoplanet
+ * (Abbott et al. GW170817, PRL 2017; Kasen et al., Nature 551, 80, 2017) for `epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH`.
+ * Uses planets discovered at or before `windowStartEpoch` (falling back to current pool if first discovery happens mid-window)
+ * so the contested hotspot remains stable throughout its 10-epoch window. Mother Planet (0) is never a Kilonova zone.
+ */
+export function deriveKilonovaHotspotPlanet(params: {
+  genesisSeedHex: string;
+  epoch: number;
+  discoveredPlanets?: readonly DiscoveredPlanetRecord[];
+}): ActiveKilonovaHotspot | null {
+  if (params.epoch < ENDGAME_ASTROPHYSICS_FORK_EPOCH) return null;
+  const allPlanets = params.discoveredPlanets;
+  if (!allPlanets || allPlanets.length === 0) return null;
+
+  const windowIndex = Math.floor(params.epoch / KILONOVA_ROTATION_WINDOW_EPOCHS);
+  const windowStartEpoch = windowIndex * KILONOVA_ROTATION_WINDOW_EPOCHS;
+  const windowEndEpoch = windowStartEpoch + KILONOVA_ROTATION_WINDOW_EPOCHS - 1;
+
+  const preWindowPool = allPlanets.filter((p) => p.discoveredAtEpoch <= windowStartEpoch);
+  const pool = preWindowPool.length > 0 ? preWindowPool : allPlanets;
+  const sortedPool = [...pool].sort((a, b) => a.planetIndex - b.planetIndex);
+
+  const vrfHex = sha256Hex(
+    `CHAOS_KILONOVA_GW170817:${params.genesisSeedHex}:${windowIndex}`,
+  ).slice(0, 16);
+  const pickIdx = Number(BigInt(`0x${vrfHex}`) % BigInt(sortedPool.length));
+  const chosen = sortedPool[pickIdx]!;
+
+  return {
+    planetIndex: chosen.planetIndex,
+    nameZh: chosen.nameZh,
+    archetype: chosen.archetype,
+    windowStartEpoch,
+    windowEndEpoch,
+  };
+}
+
+/**
+ * Kasen et al. (2017) Kilonova Gamma-Ray Afterglow Compton Backlighting:
+ * Any heavy industrial fleet (>= 50 Dyson mirrors or >= 200 Von Neumann probes) stationed on the active Kilonova Hotspot Exoplanet
+ * casts a Compton-scattering silhouette against the ~10^34 W radioactive ejecta glow, exposing its Dark Forest coordinates.
+ */
+export function isExposedByKilonovaComptonBacklight(
+  bot: Pick<
+    BotPhysicalState,
+    | 'status'
+    | 'currentPlanetIndex'
+    | 'currentChildUniverseId'
+    | 'dysonMirrorCount'
+    | 'vonNeumannProbeCount'
+  >,
+  activeKilonovaPlanetIndex: number | null,
+): boolean {
+  if (activeKilonovaPlanetIndex === null || bot.status === 'SLASHED') return false;
+  if (bot.currentChildUniverseId) return false;
+  if ((bot.currentPlanetIndex ?? 0) !== activeKilonovaPlanetIndex) return false;
+  return (
+    (bot.dysonMirrorCount ?? 0) >= KILONOVA_BACKLIGHT_EXPOSURE_MIRRORS ||
+    (bot.vonNeumannProbeCount ?? 0) >= KILONOVA_BACKLIGHT_EXPOSURE_PROBES
+  );
 }

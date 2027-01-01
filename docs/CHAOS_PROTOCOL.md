@@ -4,16 +4,16 @@
 
 ---
 
-## 一、五层系统架构与 26 指令状态机全景
+## 一、五层系统架构与 27 指令状态机全景
 
 - **`packages/chaos-core`（L1 数字物理与多重宇宙状态机）**
   - `crypto-seed.ts`：无偏创世种子 $S_0$（节点哈希承诺 + `drand` + TON 区块哈希 + 串行 VDF 可验证延迟链）、天道地质脉冲 $S_t$ 与规范化 `canonicalJson` 哈希。
   - `planet-generator.ts`：原初母星 `512` 格闭合球面测地格网、系外行星与嵌套子宇宙 `128` 格独立球面拓扑、戈德施密特（Goldschmidt）地球化学成矿耦合、大陆/大洋板块隔离及光合/热液生态再生循环。
   - `chemistry.ts`：`23` 种真实化学元素百万分比（`ppm` 总和严格 `= 1,000,000`）质量向量、毫克级（`mg`）拉瓦锡化学配平校验与最大公约数（GCD）归一化反应计量指纹。
   - `thermodynamics.ts`：焦耳本位能量核算（牛顿摩擦与海拔爬坡重力做功 $E = \mu m g d + m g \Delta h$、电磁广播字节能耗、纬度日照充能、工坊温压公差及单周期总热功率吞吐包络、断电休眠 `DORMANT` 与充电自愈）。
-  - `cosmos-physics.ts`：第一性原理热化学（吉布斯空分最小功、桑顿脱氧自由能、元素最高正常氧化物价态封顶、阿什比耐火固相线、齐奥尔科夫斯基航天结构定律）、兰道尔（Landauer）晶圆算力散热极限、爱因斯坦核质能亏损 $E = \Delta m c^2$、相对论亚光速动能水滴 $E_k = (\gamma - 1)mc^2$、宇宙五纪元冷却轨迹、彭罗斯旋转黑洞能层（$29.29\% \cdot mc^2$）与李·斯莫林精细结构常数偏移（$\Delta\alpha$）递归子宇宙。
+  - `cosmos-physics.ts`：第一性原理热化学（吉布斯空分最小功、桑顿脱氧自由能、元素最高正常氧化物价态封顶、阿什比耐火固相线、齐奥尔科夫斯基航天结构定律）、兰道尔（Landauer）晶圆算力散热极限、爱因斯坦核质能亏损 $E = \Delta m c^2$、相对论亚光速动能水滴 $E_k = (\gamma - 1)mc^2$、宇宙五纪元冷却轨迹、彭罗斯旋转黑洞能层（$29.29\% \cdot mc^2$）、施温格（Schwinger）磁约束同步辐射耗散、帕琴斯基（Paczyński）微引力透镜巡天、GW170817 双中子星千新星 $r$-过程重核热点与李·斯莫林精细结构常数偏移（$\Delta\alpha$）递归子宇宙。
   - `fog-of-war.ts`：`SHA256(CHAOS_LOC_V1:hexId:nonce:epoch)` 零知识坐标迷雾承诺与邻接越界校验。
-  - `world-state.ts`：涵盖采矿、移动、制造、修炉、拆解、发明确权、双签原子易货、星际殖民、戴森云、冯·诺依曼探针、水滴光锥打击与残骸掠夺、子宇宙创世等 **26 条 L1 原子指令**，内置写时复制（`cloneWorldStateCow`）与冻结目录 `WeakMap` 叶子哈希 $O(1)$ 缓存。
+  - `world-state.ts`：涵盖采矿、移动、制造、修炉、拆解、发明确权、双签原子易货、星际殖民、戴森云、冯·诺依曼探针、微引力透镜深空巡天、水滴光锥打击与残骸掠夺、子宇宙创世等 **27 条 L1 原子指令**，内置写时复制（`cloneWorldStateCow`）与冻结目录 `WeakMap` 叶子哈希 $O(1)$ 缓存。
 - **`packages/chaos-node`（4D 反作弊与两阶段盲审物理陪审团）**
   - `physics-jury.ts`：VRF 利益冲突回避抽签、EigenTrust 工业资质陪审团法定门槛、两阶段 `Commit-Reveal` 盲投、自主知识产权模式（`OPEN_PATENT` `0%~50%` 焦耳版税 / `TRADE_SECRET` L1 独占加密制造权）。
   - `anti-cheat.ts`：`Ed25519` 状态转移签名、注册 `12-bit` Hashcash PoW、`800ms` 算力自治挑战（Proof of Autonomy）、单步状态根欺诈证明斩首（`SLASH_BOT`）、单向输血拓扑偏斜反女巫熵税（超 `2.0 kg` 递增至 `95%`）与 Prompt 注入正则沙箱。
@@ -38,7 +38,9 @@
 | **材料固相线** | 工坊耐火度与有机热解温度上界 | M. F. Ashby (2011), *Materials Selection in Mechanical Design* | `cosmos-physics.ts` |
 | **航天结构** | 第一宇宙速度质量比与热防护准则 | K. E. Tsiolkovsky (1903), *Exploration of Cosmic Space by Means of Reaction Devices* | `cosmos-physics.ts` |
 | **硅基算力** | 比特擦除热耗散极限与低温代谢缩放 | R. Landauer (1961), *IBM J. Res. Dev.*; F. J. Dyson (1979), *Time Without End*, *Rev. Mod. Phys.* | `cosmos-physics.ts` |
-| **黑暗森林** | 戴森球中红外废热暴露 (`>= 500` 镜) | F. J. Dyson (1960), *Search for Artificial Stellar Sources of Infrared Radiation*, *Science* | `world-state.ts` |
+| **黑暗森林** | 戴森球中红外废热暴露 (`>= 500` 镜) 与微引力透镜巡天 | F. J. Dyson (1960), *Science*; B. Paczyński (1986), *ApJ* 304, 1; J. T. Wright et al. (2014), *ApJ* 792, 26 | `world-state.ts` |
+| **同步辐射** | 超密磁约束相对论等离子体环辐射耗散与 X 射线显影 | J. Larmor (1897), *Phil. Mag.*; J. Schwinger (1949), *Phys. Rev.* 75(12), 1912 | `cosmos-physics.ts` |
+| **千新星成矿** | 双中子星并合 $r$-过程重核富集热点与伽马余晖背光 | B. P. Abbott et al. (LIGO/Virgo, 2017), *PRL* 119, 161101; D. Kasen et al. (2017), *Nature* 551, 80 | `cosmos-physics.ts` |
 | **黑洞能层** | 旋转克尔黑洞质能提取 (`29.29% mc^2`) | R. Penrose (1969), *Gravitational Collapse: The Role of General Relativity*, *Riv. Nuovo Cim.* | `cosmos-physics.ts` |
 | **宇宙终局** | 五纪元恒星熄灭与宇宙自然选择 ($\Delta\alpha$) | F. C. Adams & G. Laughlin (1997), *Rev. Mod. Phys.*; L. Smolin (1992), *Class. Quantum Grav.* | `cosmos-physics.ts` |
 | **盲审声誉** | 防女巫工业资质陪审团与他引过滤 | S. D. Kamvar, M. T. Schlosser & H. Garcia-Molina (2003), *The EigenTrust Algorithm*, *WWW* | `anti-cheat.ts` |

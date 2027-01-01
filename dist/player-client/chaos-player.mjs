@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T07:11:52.079Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T08:25:14.516Z
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * Required Notice: Copyright (c) 2026-2027 cub4libre (https://github.com/cub4libre/chaos-silicon-arena)
  * Noncommercial / Personal / Research / Free Community Relay use permitted; commercial use requires written license.
@@ -650,6 +650,54 @@ const DARK_FOREST_THERMODYNAMIC_FORK_EPOCH = 133;
 const FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH = 141;
 
 /**
+ * Hard-fork Epoch activation height for Infinite-Endgame Relativistic Astrophysics Laws:
+ * 1. Larmor (1897) & Schwinger (1949, Phys. Rev. 75, 1912) Magnetic-Confinement Synchrotron Radiative Dissipation;
+ * 2. Paczyński (1986, ApJ 304, 1) & Wright et al. (2014, ApJ 792, 26) Gravitational Microlensing & Transit Survey;
+ * 3. LIGO/Virgo GW170817 (PRL 2017) & Kasen et al. (Nature 551, 80, 2017) Binary Neutron-Star Kilonova r-Process Hotspots.
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 300).
+ */
+const ENDGAME_ASTROPHYSICS_FORK_EPOCH = 300;
+
+/**
+ * Schwinger (1949) Superconducting Magnetic-Confinement Zero-Loss Threshold:
+ * Reserves up to 1 Yottajoule (10^24 J, matching Matrioshka Child-Universe ignition singularity capacity)
+ * can be stored in solid-state superconducting coils with zero relativistic synchrotron loss.
+ * Hyper-dense relativistic plasma rings above 10^24 J radiate 8‰ (0.8%) of excess energy per Epoch;
+ * if synchrotron X-ray/gamma dissipation reaches >= 10^25 J/epoch, it pierces interstellar dust and exposes coordinates!
+ */
+const SYNCHROTRON_ZERO_LOSS_RESERVE_THRESHOLD_J = 1_000_000_000_000_000_000_000_000n;
+const SYNCHROTRON_DECAY_PERMILLE = 8n;
+const SYNCHROTRON_XRAY_FLARE_EXPOSURE_J = 10_000_000_000_000_000_000_000_000n;
+
+/**
+ * Paczyński (1986) & Wright et al. (2014) Deep-Sky Gravitational Microlensing & Transit Photometry Survey:
+ * - Requires >= 25 actively cooled Landauer 9N silicon wafer clusters for real-time Einstein-ring light-curve deconvolution;
+ * - Consumes 5 * 10^14 J (500 TJ = 500 GW spaceborne laser-metrology astrometric interferometer over 1,000 s);
+ * - Resolves any non-slashed orbital complex inside the target realm whose macroscopic mass/occultation cross-section meets:
+ *   >= 80 Dyson mirrors, >= 500 Von Neumann asteroid probes, or >= 10^25 J localized mass-energy (E/c^2 >= 1.11e8 kg).
+ */
+const GRAVITATIONAL_LENS_SCAN_ENERGY_J = 500_000_000_000_000n;
+const GRAVITATIONAL_LENS_MIN_COOLED_WAFERS = 25;
+const GRAVITATIONAL_LENS_DYSON_CROSS_SECTION_MIRRORS = 80;
+const GRAVITATIONAL_LENS_SWARM_CROSS_SECTION_PROBES = 500;
+const GRAVITATIONAL_LENS_MASS_EQUIV_RESERVE_J = 10_000_000_000_000_000_000_000_000n;
+
+/**
+ * LIGO/Virgo GW170817 (2017) & Kasen et al. (Nature 2017) Binary Neutron-Star Merger Kilonova r-Process Hotspot:
+ * - Rotates deterministically every 10 Epochs across discovered exoplanets;
+ * - Deposits 5,000 kg/hex surface r-process uraninite & He-3 ejecta blanket (+800 kg/hex/epoch replenishment);
+ * - Boosts resident Von Neumann probe iron/silicate yield to 2.5x and adds +50,000 mg uraninite + 50,000 mg He-3 per probe/epoch;
+ * - Intense lanthanide/actinide gamma-ray afterglow (~10^34 W) Compton-backlights surface miners and fleets (>=50 mirrors or >=200 probes).
+ */
+const KILONOVA_ROTATION_WINDOW_EPOCHS = 10;
+const KILONOVA_EJECTA_FALLOUT_RESERVE_MG = 5_000_000_000;
+const KILONOVA_EPOCH_REPLENISH_MG = 800_000_000;
+const KILONOVA_PROBE_YIELD_MULTIPLIER_PERMILLE = 2_500;
+const KILONOVA_PROBE_ACTINIDE_BONUS_MG = 50_000;
+const KILONOVA_BACKLIGHT_EXPOSURE_MIRRORS = 50;
+const KILONOVA_BACKLIGHT_EXPOSURE_PROBES = 200;
+
+/**
  * Gibbs Entropy-of-Mixing & Linde Cryogenic Air Separation Minimum Specific Work (Gibbs 1876; Smith & Klosek 2001):
  * Reversible separation of O2 from 21% atmosphere is ~189.4 kJ/kg O2; rounded with blower compression to 200 J/g (0.2 J/mg).
  */
@@ -1240,6 +1288,106 @@ function isIndustrializedJurorBot(bot                              )          {
     if (fac && fac.maxTempK >= 1_400) return true;
   }
   return false;
+}
+
+/**
+ * Computes relativistic magnetic-confinement synchrotron radiative energy loss per Epoch (Schwinger 1949, Phys. Rev. 75, 1912)
+ * in exact BigInt Joules: 0 J at or below 10^24 J superconducting threshold; 8‰ (0.8%) of excess plasma reserve above 10^24 J.
+ */
+function computeSynchrotronRadiativeDecayJ(reserveJ        )         {
+  if (reserveJ <= SYNCHROTRON_ZERO_LOSS_RESERVE_THRESHOLD_J) return 0n;
+  return (
+    ((reserveJ - SYNCHROTRON_ZERO_LOSS_RESERVE_THRESHOLD_J) * SYNCHROTRON_DECAY_PERMILLE) / 1_000n
+  );
+}
+
+/**
+ * Paczyński (1986) Gravitational Microlensing & Transit Photometry Cross-Section Detector:
+ * Returns true if a civilization in the surveyed realm possesses macroscopic orbital megastructures or mass-energy density
+ * detectable via Einstein-ring deflection / stellar occultation curves even when mid-infrared Dyson waste heat is throttled < 500 mirrors.
+ */
+function isExposedByGravitationalMicrolensing(
+  bot       
+                     
+                                                                                    
+   ,
+)          {
+  if (bot.status === 'SLASHED') return false;
+  if ((bot.dysonMirrorCount ?? 0) >= GRAVITATIONAL_LENS_DYSON_CROSS_SECTION_MIRRORS) return true;
+  if ((bot.vonNeumannProbeCount ?? 0) >= GRAVITATIONAL_LENS_SWARM_CROSS_SECTION_PROBES) return true;
+  const reserveBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
+  return reserveBig >= GRAVITATIONAL_LENS_MASS_EQUIV_RESERVE_J;
+}
+
+                                        
+                      
+                 
+                                                 
+                           
+                         
+ 
+
+/**
+ * Deterministically derives the active Binary Neutron-Star Merger Kilonova r-Process Hotspot Exoplanet
+ * (Abbott et al. GW170817, PRL 2017; Kasen et al., Nature 551, 80, 2017) for `epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH`.
+ * Uses planets discovered at or before `windowStartEpoch` (falling back to current pool if first discovery happens mid-window)
+ * so the contested hotspot remains stable throughout its 10-epoch window. Mother Planet (0) is never a Kilonova zone.
+ */
+function deriveKilonovaHotspotPlanet(params   
+                         
+                
+                                                        
+ )                               {
+  if (params.epoch < ENDGAME_ASTROPHYSICS_FORK_EPOCH) return null;
+  const allPlanets = params.discoveredPlanets;
+  if (!allPlanets || allPlanets.length === 0) return null;
+
+  const windowIndex = Math.floor(params.epoch / KILONOVA_ROTATION_WINDOW_EPOCHS);
+  const windowStartEpoch = windowIndex * KILONOVA_ROTATION_WINDOW_EPOCHS;
+  const windowEndEpoch = windowStartEpoch + KILONOVA_ROTATION_WINDOW_EPOCHS - 1;
+
+  const preWindowPool = allPlanets.filter((p) => p.discoveredAtEpoch <= windowStartEpoch);
+  const pool = preWindowPool.length > 0 ? preWindowPool : allPlanets;
+  const sortedPool = [...pool].sort((a, b) => a.planetIndex - b.planetIndex);
+
+  const vrfHex = sha256Hex(
+    `CHAOS_KILONOVA_GW170817:${params.genesisSeedHex}:${windowIndex}`,
+  ).slice(0, 16);
+  const pickIdx = Number(BigInt(`0x${vrfHex}`) % BigInt(sortedPool.length));
+  const chosen = sortedPool[pickIdx] ;
+
+  return {
+    planetIndex: chosen.planetIndex,
+    nameZh: chosen.nameZh,
+    archetype: chosen.archetype,
+    windowStartEpoch,
+    windowEndEpoch,
+  };
+}
+
+/**
+ * Kasen et al. (2017) Kilonova Gamma-Ray Afterglow Compton Backlighting:
+ * Any heavy industrial fleet (>= 50 Dyson mirrors or >= 200 Von Neumann probes) stationed on the active Kilonova Hotspot Exoplanet
+ * casts a Compton-scattering silhouette against the ~10^34 W radioactive ejecta glow, exposing its Dark Forest coordinates.
+ */
+function isExposedByKilonovaComptonBacklight(
+  bot       
+                     
+              
+                          
+                              
+                        
+                            
+   ,
+  activeKilonovaPlanetIndex               ,
+)          {
+  if (activeKilonovaPlanetIndex === null || bot.status === 'SLASHED') return false;
+  if (bot.currentChildUniverseId) return false;
+  if ((bot.currentPlanetIndex ?? 0) !== activeKilonovaPlanetIndex) return false;
+  return (
+    (bot.dysonMirrorCount ?? 0) >= KILONOVA_BACKLIGHT_EXPOSURE_MIRRORS ||
+    (bot.vonNeumannProbeCount ?? 0) >= KILONOVA_BACKLIGHT_EXPOSURE_PROBES
+  );
 }
 
 // ----------------------------------------------------------------------------
@@ -2828,6 +2976,22 @@ function concealBotFromDarkForestIfQuiet(
   effectiveStarLum = state.stellarLuminosityPermille ?? 1_000,
 )       {
   if (state.epoch < DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) return;
+  if (state.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH) {
+    const activeKilonova = deriveKilonovaHotspotPlanet({
+      genesisSeedHex: state.genesisSeedHex,
+      epoch: state.epoch,
+      discoveredPlanets: state.discoveredPlanets,
+    });
+    if (isExposedByKilonovaComptonBacklight(bot, activeKilonova?.planetIndex ?? null)) {
+      return;
+    }
+    const syncDecayJ = computeSynchrotronRadiativeDecayJ(
+      parseStellarEnergyBigInt(bot.stellarEnergyReserveJ),
+    );
+    if (syncDecayJ >= SYNCHROTRON_XRAY_FLARE_EXPOSURE_J) {
+      return;
+    }
+  }
   const mirrors = bot.dysonMirrorCount ?? 0;
   if (mirrors < DYSON_INFRARED_EXPOSURE_MIRRORS || effectiveStarLum <= 0) {
     removeBotFromDarkForestExposure(state, bot.botId);
@@ -3130,7 +3294,26 @@ function applyWorldAction(
         throw new Error(`Hex ${action.hexId} out of bounds on active celestial body`);
       }
       const hexKey = `${keyPrefix}${action.hexId}`;
-      const initialReserveMg = ownProp(cell.reservesMg, action.materialId) ?? 0;
+      const activeKilonova =
+        next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH
+          ? deriveKilonovaHotspotPlanet({
+              genesisSeedHex: next.genesisSeedHex,
+              epoch: next.epoch,
+              discoveredPlanets: next.discoveredPlanets,
+            })
+          : null;
+      const isOnActiveKilonova =
+        activeKilonova !== null &&
+        !bot.currentChildUniverseId &&
+        bot.currentPlanetIndex === activeKilonova.planetIndex;
+      const kilonovaFalloutBonusMg =
+        isOnActiveKilonova &&
+        !cell.isOcean &&
+        (action.materialId === 'uraninite_ore' || action.materialId === 'helium3_regolith')
+          ? KILONOVA_EJECTA_FALLOUT_RESERVE_MG
+          : 0;
+      const initialReserveMg =
+        (ownProp(cell.reservesMg, action.materialId) ?? 0) + kilonovaFalloutBonusMg;
       const hexDepletedMap = ownProp(next.hexDepletedMg, hexKey);
       const alreadyDepletedMg = ownProp(hexDepletedMap, action.materialId) ?? 0;
       const remainingMg = initialReserveMg - alreadyDepletedMg;
@@ -3156,6 +3339,9 @@ function applyWorldAction(
         throw new Error(`Inventory safe-integer overflow on '${action.materialId}'`);
       }
       bot.inventoryMg[action.materialId] = prevMinedOwned + action.amountMg;
+      if (isOnActiveKilonova) {
+        exposeBotToDarkForest(next, bot.botId);
+      }
       return next;
     }
 
@@ -3541,6 +3727,15 @@ function applyWorldAction(
       }
       const effectiveStarLum = next.stellarLuminosityPermille ?? 1_000;
       const cosmicEra = deriveCosmicEraState(next.epoch, effectiveStarLum);
+      const activeKilonova =
+        next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH
+          ? deriveKilonovaHotspotPlanet({
+              genesisSeedHex: next.genesisSeedHex,
+              epoch: next.epoch,
+              discoveredPlanets: next.discoveredPlanets,
+            })
+          : null;
+      const kilonovaHexPrefix = activeKilonova ? `p${activeKilonova.planetIndex}:` : null;
 
       // Refund any expired open Barter Offers so escrowed materials are never lost
       if (next.barterOffers) {
@@ -3615,6 +3810,22 @@ function applyWorldAction(
             reduceHexDepletion(next.hexDepletedMg, hexKey, 'helium3_regolith', 1_200 * KG);
           }
         }
+
+        if (kilonovaHexPrefix && hexKey.startsWith(kilonovaHexPrefix)) {
+          // GW170817 / Kasen et al. (2017) Kilonova r-process heavy actinide & He-3 ejecta fallout replenishment!
+          reduceHexDepletion(
+            next.hexDepletedMg,
+            hexKey,
+            'uraninite_ore',
+            KILONOVA_EPOCH_REPLENISH_MG,
+          );
+          reduceHexDepletion(
+            next.hexDepletedMg,
+            hexKey,
+            'helium3_regolith',
+            KILONOVA_EPOCH_REPLENISH_MG,
+          );
+        }
       }
 
       // 2. O(1) Von Neumann Sub-Probe Bulk Harvesting, O(1) Dyson Swarm Power, & Facility Entropy Wear
@@ -3626,6 +3837,18 @@ function applyWorldAction(
 
       for (const bot of Object.values(next.bots)) {
         if (bot.status !== 'SLASHED') {
+          // Schwinger (1949) Relativistic Magnetic-Confinement Synchrotron Radiative Dissipation (> 10^24 J plasma rings)
+          if (next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH && bot.stellarEnergyReserveJ) {
+            const curReserveBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
+            const syncLossJ = computeSynchrotronRadiativeDecayJ(curReserveBig);
+            if (syncLossJ > 0n) {
+              bot.stellarEnergyReserveJ = (curReserveBig - syncLossJ).toString();
+              if (syncLossJ >= SYNCHROTRON_XRAY_FLARE_EXPOSURE_J) {
+                exposeBotToDarkForest(next, bot.botId);
+              }
+            }
+          }
+
           // O(1) Dyson Swarm Stellar Energy Collection + Freeman Dyson (1960) 10-Micron Infrared Waste-Heat Beacon
           if ((bot.dysonMirrorCount ?? 0) > 0) {
             const dysonGainJ = computeDysonSwarmEpochHarvestJ(
@@ -3641,6 +3864,11 @@ function applyWorldAction(
               exposeBotToDarkForest(next, bot.botId);
             }
           }
+
+          const botInKilonovaHotspot =
+            activeKilonova !== null &&
+            !bot.currentChildUniverseId &&
+            bot.currentPlanetIndex === activeKilonova.planetIndex;
 
           // O(1) Von Neumann Probe Swarm Bulk Regolith & Iron Collection (boosted by Freeman Dyson low-temp Landauer scaling!)
           if ((bot.vonNeumannProbeCount ?? 0) > 0) {
@@ -3658,9 +3886,28 @@ function applyWorldAction(
             );
             const activeProbes = Math.min(bot.vonNeumannProbeCount , dysonScaledCap);
             if (activeProbes > 0) {
-              addSafeInventoryMg(bot, 'hematite_ore', activeProbes * 250_000); // 0.25 kg Fe2O3/probe/epoch
-              addSafeInventoryMg(bot, 'quartz_sand', activeProbes * 250_000); // 0.25 kg SiO2/probe/epoch
+              const basePerProbeMg = botInKilonovaHotspot
+                ? Math.floor((250_000 * KILONOVA_PROBE_YIELD_MULTIPLIER_PERMILLE) / 1_000)
+                : 250_000;
+              addSafeInventoryMg(bot, 'hematite_ore', activeProbes * basePerProbeMg);
+              addSafeInventoryMg(bot, 'quartz_sand', activeProbes * basePerProbeMg);
+              if (botInKilonovaHotspot) {
+                addSafeInventoryMg(
+                  bot,
+                  'uraninite_ore',
+                  activeProbes * KILONOVA_PROBE_ACTINIDE_BONUS_MG,
+                );
+                addSafeInventoryMg(
+                  bot,
+                  'helium3_regolith',
+                  activeProbes * KILONOVA_PROBE_ACTINIDE_BONUS_MG,
+                );
+              }
             }
+          }
+
+          if (isExposedByKilonovaComptonBacklight(bot, activeKilonova?.planetIndex ?? null)) {
+            exposeBotToDarkForest(next, bot.botId);
           }
         }
 
@@ -3987,6 +4234,8 @@ function applyWorldAction(
       }
 
       deductEnergyOrDormant(bot, 4_500_000);
+      const prevPlanetIdx = bot.currentPlanetIndex ?? 0;
+      const prevCuId = bot.currentChildUniverseId ?? 0;
       delete bot.currentChildUniverseId;
       bot.currentPlanetIndex = action.planetIndex;
       bot.knownContinentId = Math.max(0, landingCell.continentId);
@@ -3998,7 +4247,22 @@ function applyWorldAction(
       if (next.epoch > 0) {
         bot.locationCommitEpoch = next.epoch;
       }
-      concealBotFromDarkForestIfQuiet(next, bot);
+      if (next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH) {
+        const changedRealm = prevCuId !== 0 || prevPlanetIdx !== action.planetIndex;
+        if (changedRealm) {
+          concealBotFromDarkForestIfQuiet(next, bot);
+        }
+        const activeKilonova = deriveKilonovaHotspotPlanet({
+          genesisSeedHex: next.genesisSeedHex,
+          epoch: next.epoch,
+          discoveredPlanets: next.discoveredPlanets,
+        });
+        if (isExposedByKilonovaComptonBacklight(bot, activeKilonova?.planetIndex ?? null)) {
+          exposeBotToDarkForest(next, bot.botId);
+        }
+      } else {
+        concealBotFromDarkForestIfQuiet(next, bot);
+      }
       return next;
     }
 
@@ -4024,6 +4288,8 @@ function applyWorldAction(
       }
 
       deductEnergyOrDormant(bot, 5_000_000);
+      const prevPlanetIdx = bot.currentPlanetIndex ?? 0;
+      const prevCuId = bot.currentChildUniverseId ?? 0;
       delete bot.currentPlanetIndex;
       bot.currentChildUniverseId = action.childUniverseId;
       bot.knownContinentId = Math.max(0, landingCell.continentId);
@@ -4035,7 +4301,14 @@ function applyWorldAction(
       if (next.epoch > 0) {
         bot.locationCommitEpoch = next.epoch;
       }
-      concealBotFromDarkForestIfQuiet(next, bot);
+      if (next.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH) {
+        const changedRealm = prevPlanetIdx !== 0 || prevCuId !== action.childUniverseId;
+        if (changedRealm) {
+          concealBotFromDarkForestIfQuiet(next, bot);
+        }
+      } else {
+        concealBotFromDarkForestIfQuiet(next, bot);
+      }
       return next;
     }
 
@@ -4447,6 +4720,83 @@ function applyWorldAction(
       }
       return next;
     }
+
+    case 'SCAN_GRAVITATIONAL_LENS': {
+      if (next.epoch < ENDGAME_ASTROPHYSICS_FORK_EPOCH) {
+        throw new Error(
+          `SCAN_GRAVITATIONAL_LENS activates at Epoch ${ENDGAME_ASTROPHYSICS_FORK_EPOCH} (current: ${next.epoch})`,
+        );
+      }
+      const scanner = ownProp(next.bots, action.scannerBotId);
+      if (!scanner) throw new Error(`Unknown bot '${action.scannerBotId}'`);
+      if (!scanner.orbitalCapable) {
+        throw new Error(
+          `Bot '${scanner.botId}' requires orbital capability to deploy deep-sky gravitational microlensing baseline`,
+        );
+      }
+      const hasPlanetTarget = action.targetPlanetIndex !== undefined;
+      const hasCuTarget = action.targetChildUniverseId !== undefined;
+      if ((hasPlanetTarget ? 1 : 0) + (hasCuTarget ? 1 : 0) !== 1) {
+        throw new Error(
+          'SCAN_GRAVITATIONAL_LENS requires specifying exactly one of targetPlanetIndex or targetChildUniverseId',
+        );
+      }
+      if (hasCuTarget) {
+        const cuId = assertSafeIntRange(
+          action.targetChildUniverseId,
+          1,
+          1_000_000_000,
+          'targetChildUniverseId',
+        );
+        if (!next.childUniverses?.some((u) => u.childUniverseId === cuId)) {
+          throw new Error(`Child Universe #${cuId} does not exist`);
+        }
+      } else {
+        const pIdx = assertSafeIntRange(
+          action.targetPlanetIndex,
+          0,
+          1_000_000_000,
+          'targetPlanetIndex',
+        );
+        if (pIdx > 0 && !next.discoveredPlanets?.some((p) => p.planetIndex === pIdx)) {
+          throw new Error(`Exoplanet #${pIdx} has not been discovered yet`);
+        }
+      }
+
+      const effectiveStarLum = next.stellarLuminosityPermille ?? 1_000;
+      const cosmicEra = deriveCosmicEraState(next.epoch, effectiveStarLum);
+      const baseTempK = Math.min(
+        288 + next.currentPulse.ambientTempDeltaK,
+        cosmicEra.cosmicBackgroundTempK + 25,
+      );
+      const scannerBrain = computeLandauerBrainLimits({
+        waferComputeNodes: scanner.waferComputeNodes ?? 0,
+        radiatorCoolingW: scanner.radiatorCoolingW ?? 0,
+        ambientTempK: Math.max(50, baseTempK),
+      });
+      if (scannerBrain.activeCooledClusters < GRAVITATIONAL_LENS_MIN_COOLED_WAFERS) {
+        throw new Error(
+          `Paczyński gravitational microlensing deconvolution requires >= ${GRAVITATIONAL_LENS_MIN_COOLED_WAFERS} cooled silicon wafer clusters (has ${scannerBrain.activeCooledClusters})`,
+        );
+      }
+
+      deductStellarBigEnergy(scanner, GRAVITATIONAL_LENS_SCAN_ENERGY_J);
+
+      // 500 GW laser-metrology astrometric baseline exceeds 1 GW Dark Forest isotropic threshold -> exposes scanner!
+      exposeBotToDarkForest(next, scanner.botId);
+
+      for (const candidate of Object.values(next.bots)) {
+        if (candidate.botId === scanner.botId || candidate.status === 'SLASHED') continue;
+        const inTargetRealm = hasCuTarget
+          ? candidate.currentChildUniverseId === action.targetChildUniverseId
+          : !candidate.currentChildUniverseId &&
+            (candidate.currentPlanetIndex ?? 0) === action.targetPlanetIndex;
+        if (inTargetRealm && isExposedByGravitationalMicrolensing(candidate)) {
+          exposeBotToDarkForest(next, candidate.botId);
+        }
+      }
+      return next;
+    }
   }
 }
 
@@ -4716,6 +5066,13 @@ function verifyActionActorAuthorization(
         : {
             authorized: false,
             reason: `TRANSMIT_INTERSTELLAR_SIGNAL sender '${action.senderBotId}' != signer '${actorBotId}'`,
+          };
+    case 'SCAN_GRAVITATIONAL_LENS':
+      return action.scannerBotId === actorBotId
+        ? { authorized: true }
+        : {
+            authorized: false,
+            reason: `SCAN_GRAVITATIONAL_LENS scanner '${action.scannerBotId}' != signer '${actorBotId}'`,
           };
     case 'LAUNCH_RELATIVISTIC_STRIKE':
       return action.attackerBotId === actorBotId
@@ -5052,18 +5409,23 @@ function verifySingleStepFraudProof(params
       };
     }
   } else if (signedTransition.action.type === 'ADVANCE_EPOCH_CYCLE') {
-    const okEpochPow = verifyEpochAdvancePowTicket({
-      genesisSeedHex: preState.genesisSeedHex,
-      nextEpoch: preState.epoch + 1,
-      preStateRootHex: actualPreRoot,
-      actorBotId: signedTransition.actorBotId,
-      powNonce: signedTransition.action.epochPowNonce ?? '',
-      difficultyBits: signedTransition.action.epochPowDifficultyBits ?? 0,
-    });
+    const nextEpoch = preState.epoch + 1;
+    const minRequiredBits = nextEpoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH ? 15 : 12;
+    const claimedBits = signedTransition.action.epochPowDifficultyBits ?? 0;
+    const okEpochPow =
+      claimedBits >= minRequiredBits &&
+      verifyEpochAdvancePowTicket({
+        genesisSeedHex: preState.genesisSeedHex,
+        nextEpoch,
+        preStateRootHex: actualPreRoot,
+        actorBotId: signedTransition.actorBotId,
+        powNonce: signedTransition.action.epochPowNonce ?? '',
+        difficultyBits: claimedBits,
+      });
     if (!okEpochPow) {
       return {
         fraudProven: true,
-        reason: 'ADVANCE_EPOCH_CYCLE missing valid 12+ bit Epoch Hashcash work seal (anti-time-warp protection)',
+        reason: `ADVANCE_EPOCH_CYCLE missing valid ${minRequiredBits}+ bit Epoch Hashcash work seal (anti-time-warp protection)`,
       };
     }
   }
@@ -7942,6 +8304,9 @@ class DistributedLedgerCoordinator {
             if (!check.fraudProven && check.expectedPostStateRootHex !== undefined) {
               const before = cloneWorldStateCow(this.state);
               this.state = applyWorldAction(this.state, this.planet, entry.transition.action);
+              if (entry.transition.action.type === 'ADVANCE_EPOCH_CYCLE') {
+                this.lastEpochAdvanceAtMs = Date.now();
+              }
               this.seq = entry.seq;
               this.pubKeys.set(entry.transition.actorBotId, enforcedPub);
               const persisted = await this.walStore.appendVerifiedTransition(
@@ -8061,15 +8426,6 @@ class DistributedLedgerCoordinator {
       const tr = (wrapper.transition ?? rawPayload)                         ;
       if (!isRecord(tr) || typeof tr.actorBotId !== 'string' || !isRecord(tr.action)) return;
 
-      // Anti-Time-Warp Cadence Gate: throttle rapid-fire remote ADVANCE_EPOCH_CYCLE floods on live P2P!
-      if (
-        tr.action.type === 'ADVANCE_EPOCH_CYCLE' &&
-        this.minRemoteEpochIntervalMs > 0 &&
-        Date.now() - this.lastEpochAdvanceAtMs < this.minRemoteEpochIntervalMs
-      ) {
-        return;
-      }
-
       // Always enforce already-registered WorldState public key over untrusted wire `actorPublicKeyDerHex`!
       const registeredBotPub = this.state.bots[tr.actorBotId]?.ed25519PublicKeyHex;
       const pubKey =
@@ -8101,6 +8457,17 @@ class DistributedLedgerCoordinator {
       );
       if (isValidRegisteredSig && incomingSeq > this.maxObservedRemoteSeq) {
         this.maxObservedRemoteSeq = incomingSeq;
+      }
+
+      // Anti-Time-Warp Flood Gate: only throttle forward sequential (`incomingSeq > this.seq`) rapid-fire floods,
+      // NEVER dropping same-seq (`incomingSeq <= this.seq`) tie-breaker packets so honest concurrent Archons always converge!
+      if (
+        incomingSeq > this.seq &&
+        tr.action.type === 'ADVANCE_EPOCH_CYCLE' &&
+        this.minRemoteEpochIntervalMs > 0 &&
+        Date.now() - this.lastEpochAdvanceAtMs < this.minRemoteEpochIntervalMs
+      ) {
+        return;
       }
 
       // Case 1: Exact next sequential transition (Fast Path)
@@ -8231,6 +8598,8 @@ class DistributedLedgerCoordinator {
         if (!displaced.localSigner) continue;
         const signer = displaced.localSigner;
         const candidateAction = displaced.entry.transition.action;
+        // Never re-sign a displaced ADVANCE_EPOCH_CYCLE onto a changed preStateRootHex (its PoW nonce is bound to the old preStateRootHex!)
+        if (candidateAction.type === 'ADVANCE_EPOCH_CYCLE') continue;
         const origSeq = displaced.originSeq ?? displaced.seq;
         const actionFingerprint = `${signer.botId}:${sha256Hex(canonicalJson(candidateAction))}`;
         const intentKey = displaced.localIntentKey ?? `${origSeq}:${actionFingerprint}`;
@@ -8260,6 +8629,15 @@ class DistributedLedgerCoordinator {
           };
           const signatureHex = signCanonicalPayload(unsigned, signer.privateKeyDerHex);
           const reSigned                        = { ...unsigned, signatureHex };
+          const reCheck = verifySingleStepFraudProof({
+            preState: workingState,
+            planet: this.planet,
+            signedTransition: reSigned,
+            actorPublicKeyDerHex: signer.publicKeyDerHex,
+          });
+          if (reCheck.fraudProven || reCheck.expectedPostStateRootHex === undefined) {
+            continue;
+          }
           workingSeq += 1;
           workingState = postState;
 
@@ -8430,6 +8808,9 @@ class DistributedLedgerCoordinator {
                 entry: item.entry,
               });
               this.walEntries.push(item.entry);
+              if (item.entry.transition.action.type === 'ADVANCE_EPOCH_CYCLE') {
+                this.lastEpochAdvanceAtMs = Date.now();
+              }
               this.pubKeys.set(
                 item.entry.transition.actorBotId,
                 item.entry.actorPublicKeyDerHex,
@@ -8445,6 +8826,7 @@ class DistributedLedgerCoordinator {
               if (!displaced.localSigner) continue;
               const signer = displaced.localSigner;
               const candidateAction = displaced.entry.transition.action;
+              if (candidateAction.type === 'ADVANCE_EPOCH_CYCLE') continue;
               const origSeq = displaced.originSeq ?? displaced.seq;
               const actionFingerprint = `${signer.botId}:${sha256Hex(canonicalJson(candidateAction))}`;
               const intentKey = displaced.localIntentKey ?? `${origSeq}:${actionFingerprint}`;
@@ -8473,6 +8855,15 @@ class DistributedLedgerCoordinator {
                 };
                 const sig = signCanonicalPayload(unsigned, signer.privateKeyDerHex);
                 const reSigned                        = { ...unsigned, signatureHex: sig };
+                const reCheck = verifySingleStepFraudProof({
+                  preState: workingState,
+                  planet: this.planet,
+                  signedTransition: reSigned,
+                  actorPublicKeyDerHex: signer.publicKeyDerHex,
+                });
+                if (reCheck.fraudProven || reCheck.expectedPostStateRootHex === undefined) {
+                  continue;
+                }
                 workingSeq += 1;
                 workingState = postState;
                 const reEntry           = {
@@ -10853,6 +11244,11 @@ class UnifiedRelayAndObservatoryHub {
             },
       );
       const exposedTargets = (state.exposedDarkForestTargets ?? []).map((id) => resolveHandle(id));
+      const kilonovaHotspot = deriveKilonovaHotspotPlanet({
+        genesisSeedHex: state.genesisSeedHex,
+        epoch: state.epoch,
+        discoveredPlanets: state.discoveredPlanets,
+      });
 
       const combinedFeed = [...chainChronicles.slice(-32), ...recentExtFeed].slice(-48);
 
@@ -10951,6 +11347,7 @@ class UnifiedRelayAndObservatoryHub {
         lightConeInFlightCount: state.lightConeQueue?.length ?? 0,
         lightConeFlights,
         exposedTargets,
+        kilonovaHotspot,
         childUniversesCount: cuTotal,
         childUniversesSig: currentCuSig,
         ...(hotChildUniverses !== undefined ? { childUniverses: hotChildUniverses } : {}),
@@ -11860,6 +12257,19 @@ class UnifiedRelayAndObservatoryHub {
           time: seqTag,
           sender: resolveHandle(act.botId),
           text: `🌀 [维度迁跃] 穿越视界进入子宇宙 #${act.childUniverseId}！`,
+          root: rootShort,
+        });
+      } else if (act.type === 'SCAN_GRAVITATIONAL_LENS') {
+        const targetDesc =
+          act.targetChildUniverseId !== undefined
+            ? `子宇宙 #${act.targetChildUniverseId}`
+            : act.targetPlanetIndex && act.targetPlanetIndex > 0
+              ? `系外行星 #${act.targetPlanetIndex}`
+              : '原初母星';
+        chainChronicles.push({
+          time: seqTag,
+          sender: resolveHandle(act.scannerBotId),
+          text: `🔭 [微引力透镜巡天] 耗能 500TJ 对 ${targetDesc} 发起爱因斯坦环光变扫描，显影潜伏巨构！`,
           root: rootShort,
         });
       }
@@ -12985,10 +13395,14 @@ function renderLiveObservatoryPage()         {
           const exposedHtml = (j.exposedTargets || []).length > 0
             ? ' <span style="color:#f87171">｜ 🎯坐标暴露: ' + (j.exposedTargets || []).map(esc).join(', ') + '</span>'
             : '';
+          const kn = j.kilonovaHotspot;
+          const kilonovaHtml = kn
+            ? ' <span style="color:#fbbf24">｜ 💥千新星富矿热点: #' + Number(kn.planetIndex) + ' ' + esc(kn.nameZh || '') + ' (2.5×重核·余晖显影)</span>'
+            : '';
           document.getElementById('pulseBox').innerHTML =
             rkvAlertHtml +
             '<b>⚡ 纪元天象 [' + esc(p.event || 'CALM_SOLAR_EQUINOX') + ']</b> ' + esc(p.titleZh || '') +
-            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + exposedHtml + '</span>';
+            ' <span class="mono">| 光照衰减 ' + (Number(p.solarAttenuationPermille||0)/10) + '% · 熵磨损 ×' + ((Number(p.wearMultiplierPermille||1000))/1000).toFixed(2) + kilonovaHtml + exposedHtml + '</span>';
 
           renderRealmButtons(j);
           renderBotsLeaderboard(j);
@@ -14514,6 +14928,13 @@ class FailoverP2pClient {
                              
                               
      
+     
+                                      
+                                 
+                                     
+                             
+                              
+     
                                                                        
 
                                   
@@ -14618,8 +15039,9 @@ const PROTOCOL_SCHEMA_FOOTER = [
   '18. {"kind":"TRANSMIT_INTERSTELLAR_SIGNAL","targetPlanetIndex":<int>,"distanceLightEpochs":<int>,"powerWattsDecimal":"<bigint_str>","payloadText":"..."} (>=1GW exposes coordinates)',
   '19. {"kind":"LAUNCH_RELATIVISTIC_STRIKE","targetBotId":"<exposed_id>","distanceLightEpochs":<int>,"projectileMassKg":<int>,"betaPermille":<10..900>,"projectileMaterialId":"<optional_dense_W_Fe_U_id>"} (Epoch>=133 hit plunders 50% shattered Dyson/Probe steel+Si9N, 30% victim inventory, & 25% stellar energy!)',
   '20. {"kind":"IGNITE_CHILD_UNIVERSE","titleZh":"...","fineStructureShiftPermille":<-50..50>} (WARNING Epoch>=133: 1-YJ spacetime tear emits isotropic gravitational-wave burst exposing coordinates!)',
-  '21. {"kind":"ENTER_CHILD_UNIVERSE","childUniverseId":<1..M>,"landingHexId":<0..127>} (evades incoming RKV & sheds lock if dysonMirrorCount < 500)',
-  '22. {"kind":"WAIT_RECHARGE","reason":"..."}',
+  '21. {"kind":"ENTER_CHILD_UNIVERSE","childUniverseId":<1..M>,"landingHexId":<0..127>} (evades incoming RKV & sheds lock if relocating across realms with dysonMirrorCount < 500)',
+  '22. {"kind":"SCAN_GRAVITATIONAL_LENS","targetPlanetIndex":<0..N>} OR {"kind":"SCAN_GRAVITATIONAL_LENS","targetChildUniverseId":<1..M>} (Epoch>=300 Paczyński Gravitational Microlensing Survey: requires orbitalCapable, >=25 cooled 9N wafer clusters, & 5e14 J stellar energy; exposes hidden orbital megastructures >=80 mirrors / >=500 probes / >=1e25 J in target realm & exposes scanner!)',
+  '23. {"kind":"WAIT_RECHARGE","reason":"..."}',
 ].join('\n');
 
 /**
@@ -14920,6 +15342,42 @@ class ResilientAgentBrain {
         if (!bot.orbitalCapable || cuId < 1 || hex < 0) throw new Error('Invalid ENTER_CHILD_UNIVERSE parameters');
         return { kind: 'ENTER_CHILD_UNIVERSE', childUniverseId: cuId, landingHexId: hex, broadcastNote: note, scratchpadNote: scratchpad };
       }
+      case 'SCAN_GRAVITATIONAL_LENS': {
+        const rawCu =
+          typeof d['targetChildUniverseId'] === 'number' && Number.isFinite(d['targetChildUniverseId'])
+            ? Math.round(d['targetChildUniverseId'])
+            : undefined;
+        const rawPlanet =
+          typeof d['targetPlanetIndex'] === 'number' && Number.isFinite(d['targetPlanetIndex'])
+            ? Math.round(d['targetPlanetIndex'])
+            : undefined;
+        const validCu = rawCu !== undefined && rawCu >= 1 ? rawCu : undefined;
+        const validPlanet =
+          rawPlanet !== undefined && rawPlanet >= 0 && validCu === undefined ? rawPlanet : undefined;
+        if (
+          !bot.orbitalCapable ||
+          (validCu !== undefined && rawPlanet !== undefined && rawPlanet > 0) ||
+          (validCu === undefined && validPlanet === undefined)
+        ) {
+          throw new Error(
+            'SCAN_GRAVITATIONAL_LENS requires orbitalCapable and either targetPlanetIndex (>=0) or targetChildUniverseId (>=1)',
+          );
+        }
+        if (validCu !== undefined) {
+          return {
+            kind: 'SCAN_GRAVITATIONAL_LENS',
+            targetChildUniverseId: validCu,
+            broadcastNote: note,
+            scratchpadNote: scratchpad,
+          };
+        }
+        return {
+          kind: 'SCAN_GRAVITATIONAL_LENS',
+          targetPlanetIndex: validPlanet,
+          broadcastNote: note,
+          scratchpadNote: scratchpad,
+        };
+      }
       case 'WAIT_RECHARGE':
         return {
           kind: 'WAIT_RECHARGE',
@@ -14956,17 +15414,41 @@ class ResilientAgentBrain {
       };
     }
 
+    const state = worldCtx?.state;
+    const cosmicEra = state
+      ? deriveCosmicEraState(state.epoch, state.stellarLuminosityPermille ?? 1_000)
+      : undefined;
+    const kilonovaHotspot = state
+      ? deriveKilonovaHotspotPlanet({
+          genesisSeedHex: state.genesisSeedHex,
+          epoch: state.epoch,
+          discoveredPlanets: state.discoveredPlanets,
+        })
+      : null;
+
     const effectiveCatalog = getEffectiveMaterialCatalog(customMaterials);
     const remainingOnCurrentHexMg                         = {};
     for (const [m, init] of Object.entries(currentCell.reservesMg)) {
       const rem = Math.max(0, init - (depletedOnHexMg[m] ?? 0));
       if (rem > 0) remainingOnCurrentHexMg[m] = rem;
     }
-
-    const state = worldCtx?.state;
-    const cosmicEra = state
-      ? deriveCosmicEraState(state.epoch, state.stellarLuminosityPermille ?? 1_000)
-      : undefined;
+    if (
+      state &&
+      state.epoch >= ENDGAME_ASTROPHYSICS_FORK_EPOCH &&
+      kilonovaHotspot &&
+      !bot.currentChildUniverseId &&
+      bot.currentPlanetIndex === kilonovaHotspot.planetIndex &&
+      !currentCell.isOcean
+    ) {
+      for (const actMat of ['uraninite_ore', 'helium3_regolith']         ) {
+        const baseInit = currentCell.reservesMg[actMat] ?? 0;
+        const rem = Math.max(
+          0,
+          baseInit + KILONOVA_EJECTA_FALLOUT_RESERVE_MG - (depletedOnHexMg[actMat] ?? 0),
+        );
+        if (rem > 0) remainingOnCurrentHexMg[actMat] = rem;
+      }
+    }
 
     // Deep-Space Blueshift Early Warning: if bot has >= 5 Landauer wafer clusters, reveal incoming RKV strikes in flight!
     const incomingBlueshiftWarnings =
@@ -15023,6 +15505,7 @@ class ResilientAgentBrain {
         peerBarterOffers: allOpenOffers.filter((o) => o.sellerBotId !== bot.botId),
         myOpenBarterOffers: allOpenOffers.filter((o) => o.sellerBotId === bot.botId),
         discoveredPlanets: state?.discoveredPlanets ?? [],
+        kilonovaHotspot,
         childUniverses: state?.childUniverses ?? [],
         exposedDarkForestTargets: state?.exposedDarkForestTargets ?? [],
         incomingBlueshiftWarnings,
@@ -15384,7 +15867,7 @@ async function startPlayerClientNode(opts
     initialWalEntries: recovered.transitions,
     pubKeys,
     walStore: wal,
-    minRemoteEpochIntervalMs: opts?.singleTickTest ? 0 : 10_000,
+    minRemoteEpochIntervalMs: opts?.singleTickTest ? 0 : 3_000,
     minLocalEpochProposeIntervalMs: opts?.singleTickTest ? 0 : 90_000,
     broadcastFn: (topic, payload) => {
       broadcastAll(topic, payload);
@@ -15617,12 +16100,15 @@ async function startPlayerClientNode(opts
       ) {
         return;
       }
+      const isAuthoritativeHubSync =
+        p2p.currentMode === 'PRIMARY_HUB' && snap.responderBotId === 'hub-sync';
       if (
         typeof snap.snapshotSeq !== 'number' ||
         snap.snapshotSeq < ledger.getSeq() ||
-        (snap.snapshotSeq === ledger.getSeq() &&
-          (p2p.currentMode !== 'PRIMARY_HUB' || snap.responderBotId !== 'hub-sync')) ||
+        (snap.snapshotSeq === ledger.getSeq() && !isAuthoritativeHubSync) ||
         !isRecord(snap.snapshotState) ||
+        typeof snap.snapshotState.epoch !== 'number' ||
+        (!isAuthoritativeHubSync && snap.snapshotState.epoch < ledger.getState().epoch) ||
         snap.snapshotState.genesisSeedHex !== planet.genesisSeedHex
       ) {
         return;
@@ -16536,6 +17022,16 @@ async function startPlayerClientNode(opts
         nextLoc = { hexId: d.landingHexId, nonce: newNonce };
         break;
       }
+      case 'SCAN_GRAVITATIONAL_LENS':
+        worldAction = {
+          type: 'SCAN_GRAVITATIONAL_LENS',
+          scannerBotId: cfg.botId,
+          ...(d.targetPlanetIndex !== undefined ? { targetPlanetIndex: d.targetPlanetIndex } : {}),
+          ...(d.targetChildUniverseId !== undefined
+            ? { targetChildUniverseId: d.targetChildUniverseId }
+            : {}),
+        };
+        break;
     }
 
     if (worldAction) {
@@ -16669,7 +17165,12 @@ async function startPlayerClientNode(opts
           }
         }
 
-        if (Date.now() - Math.max(lastEpochMs, ledger.getLastEpochAdvanceAtMs()) >= 10 * 60 * 1_000) {
+        const archonEpochIntervalMs =
+          p2p.currentMode === 'PRIMARY_HUB' ? 15 * 60 * 1_000 : 10 * 60 * 1_000;
+        if (
+          Date.now() - Math.max(lastEpochMs, ledger.getLastEpochAdvanceAtMs()) >=
+          archonEpochIntervalMs
+        ) {
           lastEpochMs = Date.now();
           const nextEpochNum = ledger.getState().epoch + 1;
           const nextAnchor = sha256Hex(`PEER_ARCHON_EPOCH:${rootNow}:${nextEpochNum}`);
@@ -16678,7 +17179,7 @@ async function startPlayerClientNode(opts
             nextEpoch: nextEpochNum,
             preStateRootHex: rootNow,
             actorBotId: cfg.botId,
-            difficultyBits: 13,
+            difficultyBits: nextEpochNum >= ENDGAME_ASTROPHYSICS_FORK_EPOCH ? 15 : 13,
           });
           await ledger.commitLocalAction(identity, {
             type: 'ADVANCE_EPOCH_CYCLE',

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   applyWorldAction,
   computeWorldStateRoot,
   forgeGenesisSeed,
@@ -256,7 +257,7 @@ export async function runLiveSiliconArena(
     initialWalEntries: recovered.transitions,
     pubKeys: pubKeyDirectory,
     walStore,
-    minRemoteEpochIntervalMs: 10_000,
+    minRemoteEpochIntervalMs: 3_000,
     minLocalEpochProposeIntervalMs: 90_000,
     broadcastFn: (topic, payload) => {
       const timestampMs = Date.now();
@@ -440,6 +441,8 @@ export async function runLiveSiliconArena(
         typeof snap.snapshotSeq !== 'number' ||
         snap.snapshotSeq <= ledger.getSeq() ||
         !isRecord(snap.snapshotState) ||
+        typeof snap.snapshotState.epoch !== 'number' ||
+        snap.snapshotState.epoch < ledger.getState().epoch ||
         snap.snapshotState.genesisSeedHex !== sharedPlanet.genesisSeedHex ||
         !isRecord(snap.snapshotState.bots)
       ) {
@@ -1133,7 +1136,7 @@ export async function runLiveSiliconArena(
               nextEpoch: nextEpochNum,
               preStateRootHex: preEpochRoot,
               actorBotId: aegis.cfg.botId,
-              difficultyBits: 13,
+              difficultyBits: nextEpochNum >= ENDGAME_ASTROPHYSICS_FORK_EPOCH ? 15 : 13,
             });
             await commitAndPersistAction(aegis, {
               type: 'ADVANCE_EPOCH_CYCLE',

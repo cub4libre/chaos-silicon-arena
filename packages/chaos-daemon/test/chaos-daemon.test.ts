@@ -1855,6 +1855,140 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     }
   });
 
+  it('Same-Seq ADVANCE_EPOCH_CYCLE collision drops displaced stale-PoW epoch advance without self-forking', async () => {
+    const dirHub = mkdtempSync(join(tmpdir(), 'chaos-reorg-hub-'));
+    const dirPeer = mkdtempSync(join(tmpdir(), 'chaos-reorg-peer-'));
+    try {
+      const seed = forgeGenesisSeed({
+        tonBlockHash: 'reorg_b',
+        drandRandomness: 'reorg_d',
+        botCommits: ['reorg_c'],
+        vdfIterations: 32,
+      });
+      const planet = generatePlanet(seed.genesisSeedHex, 64);
+      const spawn = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!;
+      const hubBot = generateBotIdentity('hub-archon');
+      const chatBot = generateBotIdentity('chat-peer');
+
+      let baseState = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+      for (const b of [hubBot, chatBot]) {
+        baseState = applyWorldAction(baseState, planet, {
+          type: 'REGISTER_BOT',
+          botId: b.botId,
+          telegramUsername: `@${b.botId}`,
+          ed25519PublicKeyHex: b.publicKeyDerHex,
+          stakedNanoTon: '5000000000',
+          spawnHexId: spawn.hexId,
+          locationNonce: `n_${b.botId}`,
+        });
+      }
+      baseState.epoch = 268;
+      const pubMap = new Map<string, string>([
+        [hubBot.botId, hubBot.publicKeyDerHex],
+        [chatBot.botId, chatBot.publicKeyDerHex],
+      ]);
+
+      let hubWire: unknown = null;
+      const peerWires: unknown[] = [];
+      const ledgerHub = new DistributedLedgerCoordinator({
+        planet,
+        initialState: structuredClone(baseState),
+        initialSeq: 100,
+        initialWalEntries: [],
+        pubKeys: new Map(pubMap),
+        walStore: new CrashSafeWalStore(dirHub),
+        broadcastFn: (_t, p) => {
+          hubWire = p;
+        },
+      });
+      const ledgerPeer = new DistributedLedgerCoordinator({
+        planet,
+        initialState: structuredClone(baseState),
+        initialSeq: 100,
+        initialWalEntries: [],
+        pubKeys: new Map(pubMap),
+        walStore: new CrashSafeWalStore(dirPeer),
+        broadcastFn: (_t, p) => {
+          peerWires.push(p);
+        },
+      });
+
+      // Hub commits ADVANCE_EPOCH_CYCLE at seq=101 (advancing locally to Epoch 269)
+      const pow269 = mineEpochAdvancePowTicket({
+        genesisSeedHex: planet.genesisSeedHex,
+        nextEpoch: 269,
+        preStateRootHex: ledgerHub.getWorldStateRoot(),
+        actorBotId: hubBot.botId,
+        difficultyBits: 12,
+      });
+      const hubEntry = await ledgerHub.commitLocalAction(hubBot, {
+        type: 'ADVANCE_EPOCH_CYCLE',
+        anchorBlockHashHex: 'ff'.repeat(32),
+        epochPowNonce: pow269.epochPowNonce,
+        epochPowDifficultyBits: pow269.epochPowDifficultyBits,
+      });
+
+      // Find a concurrent SPEAK_TELEGRAM on Peer at seq=101 whose SHA-256 entryChecksumHex is lexicographically smaller than hubEntry!
+      let winningPeerWire: unknown = null;
+      for (let attempt = 0; attempt < 256; attempt++) {
+        const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-try-'));
+        try {
+          let captured: unknown = null;
+          const tryLedger = new DistributedLedgerCoordinator({
+            planet,
+            initialState: structuredClone(baseState),
+            initialSeq: 100,
+            initialWalEntries: [],
+            pubKeys: new Map(pubMap),
+            walStore: new CrashSafeWalStore(tmpDir),
+            broadcastFn: (_t, p) => {
+              captured = p;
+            },
+          });
+          const byteLen = (attempt % 240) + 10;
+          const tryEntry = await tryLedger.commitLocalAction(chatBot, {
+            type: 'SPEAK_TELEGRAM',
+            botId: chatBot.botId,
+            utf8ByteLength: byteLen,
+            isReplyToPeer: false,
+          });
+          if (tryEntry.entryChecksumHex < hubEntry.entryChecksumHex) {
+            await ledgerPeer.commitLocalAction(chatBot, {
+              type: 'SPEAK_TELEGRAM',
+              botId: chatBot.botId,
+              utf8ByteLength: byteLen,
+              isReplyToPeer: false,
+            });
+            winningPeerWire = captured ?? peerWires[peerWires.length - 1];
+            break;
+          }
+        } finally {
+          rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }
+      assert.ok(winningPeerWire, 'Should find a winning smaller-checksum peer message within 256 tries');
+
+      // Exchange concurrent seq=101 packets: Hub MUST roll back its displaced ADVANCE_EPOCH_CYCLE and NEVER re-sign stale PoW at seq=102!
+      const hubIngest = await ledgerHub.ingestRemoteTransition(winningPeerWire);
+      await ledgerPeer.ingestRemoteTransition(hubWire);
+
+      assert.equal(hubIngest.applied, true);
+      assert.equal(hubIngest.rolledBackAndReordered, true);
+      assert.equal(ledgerHub.getSeq(), 101);
+      assert.equal(ledgerPeer.getSeq(), 101);
+      assert.equal(ledgerHub.getState().epoch, 268);
+      assert.equal(ledgerPeer.getState().epoch, 268);
+      assert.equal(
+        ledgerHub.getWorldStateRoot(),
+        ledgerPeer.getWorldStateRoot(),
+        'Hub and Peer MUST converge on identical WorldStateRoot without poisoned Epoch 269/270 self-fork!',
+      );
+    } finally {
+      rmSync(dirHub, { recursive: true, force: true });
+      rmSync(dirPeer, { recursive: true, force: true });
+    }
+  });
+
   it('Server Downtime Auto Catch-Up & Anti-Poisoning: lagging server automatically catches up (+10 SYNC_RES & +60 SNAPSHOT_SYNC_RES) from non-Archon player while rejecting spoofed snapshots', async () => {
     const srvDir = mkdtempSync(join(tmpdir(), 'chaos-srv-catchup-'));
     const plyDir = mkdtempSync(join(tmpdir(), 'chaos-ply-catchup-'));
