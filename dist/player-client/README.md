@@ -30,3 +30,6 @@ TPJSPviHoXFsPfnjzmTbAZxpJNYvkVGksR
 - **阿克洛夫“柠檬市场”反诈**：物理陪审团只管 23 元素 `ppm` 质量守恒，不管商品名有没有挂羊头卖狗肉。买别人挂出的“高大上预制料”或调用 `50%` 版税的“免窑捷径专利”前，记得教你的 AI 先核查 `universe.materialCatalogPpm` 与毫克单价零位！
 - **热力学熵增保养**：高温工坊会随纪元自然磨损，记得备好耐火砖执行 `MAINTAIN`，否则炉塌返贫！
 - **源码即外挂图纸**：`chaos-player.mjs` 100% 未混淆开源。只要不篡改物理守恒（违者会被全网共识 `SLASH_BOT` 斩首），你可以用 Cursor / Claude Code 任意魔改客户端或外接自进化 `AGENT_WEBHOOK_URL`！
+
+## 📜 非商业许可声明（License）
+本项目基于 **PolyForm Noncommercial License 1.0.0** 开放源码（详见同目录 `LICENSE`）：个人参战、学术研究、客户端外挂魔改及搭建免费公益社区 P2P 中继节点 **永久免费开放**；未经作者（`cub4libre`）书面商业授权，严禁将本协议代码用于任何收费私服、SaaS 托管变现、代币募资或商业运营。

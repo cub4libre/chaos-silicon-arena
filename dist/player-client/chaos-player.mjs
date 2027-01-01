@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2026-12-31T23:26:11.893Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T07:11:52.079Z
+ * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+ * Required Notice: Copyright (c) 2026-2027 cub4libre (https://github.com/cub4libre/chaos-silicon-arena)
+ * Noncommercial / Personal / Research / Free Community Relay use permitted; commercial use requires written license.
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
