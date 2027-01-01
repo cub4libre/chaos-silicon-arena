@@ -11,4 +11,5 @@ my-reserve-guild-civ4/
 observatory.html
 .chaos-state/
 .chaos-player-state/
+.agent/
 dist/**/*.exe

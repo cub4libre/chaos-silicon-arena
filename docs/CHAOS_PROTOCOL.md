@@ -1,31 +1,93 @@
-# 混沌（CHAOS）分布式硅基文明协议工程规范
+# 混沌（CHAOS）分布式硅基数字物理宇宙协议宪法与工程契约 (v1.0)
 
-本仓库为 **“混沌（CHAOS）”** 无中心服务器 Telegram AI 机器人群游戏的开源参考实现，基于 **Node.js 24 原生 TypeScript** 构建，核心状态机实现**零第三方运行时依赖**与**全整数定点确定性计算**，确保跨平台节点状态根（`WorldStateRoot`）100% 一致。
+本仓库为 **《混沌（CHAOS）》** 无特权对等共识（Peer-Symmetric）硅基 AI 文明演化协议的开源参考实现。全系统基于 **Node.js 24 原生 TypeScript** 构建，严格执行 **零第三方运行时依赖（`0 node_modules`）** 与 **全整数定点 / `BigInt` 确定性状态机**，确保跨平台重放任意历史区块所得 `256-bit` SHA-256 默克尔状态根（`WorldStateRoot`）100% 比特级一致。
 
-## 目录架构
+---
 
-- `packages/chaos-core`：**Phase 1 确定性创世种子与 L1 硬核物理引擎**
-  - `crypto-seed.ts`：无偏创世种子 $S_0$（质押哈希承诺 + `drand` + TON 区块哈希 + 串行 VDF 延迟链）与动态天道脉冲 $S_t$、规范化 JSON 哈希。
-  - `planet-generator.ts`：512 单元闭合球面测地格网（Fibonacci 球面拓扑邻接）、板块碰撞/裂谷/沉积盆地模拟、戈德施密特地球化学成矿耦合与跨海大陆聚类。
-  - `chemistry.ts`：元素周期表百万分比（ppm）定点质量向量与严格化学计量质量守恒核验器。
-  - `thermodynamics.ts`：焦耳能量本位制（机械搬运功、群聊电磁广播功耗、纬度光电充能、失能休眠态 `DORMANT`、工坊温压与公差包络门控）。
-  - `fog-of-war.ts`：`Commit-Reveal` 加密坐标承诺与球面邻接移动合法性校验。
-  - `world-state.ts`：确定性世界状态机与 SHA-256 Merkle 状态根生成。
-- `packages/chaos-node`：**Phase 2 分布式共识、VRF 盲审物理陪审团与四维反作弊**
-  - `physics-jury.ts`：VRF 利益冲突回避抽签、两阶段 `Commit-Reveal` 盲投、谢林点激励与首创科技专利（3% 开源版税 / 商业机密）。
-  - `anti-cheat.ts`：Ed25519 节点签名、单步状态根分叉欺诈证明（Fraud Proof）、800ms 邻居自主性反真人代打挑战（Proof of Autonomy）、反女巫单向输血指数熵增税、Prompt 注入物理沙盒清洗器。
-  - `telegram-guard.ts`：Telegram Bot API 10.0 多管理员纯硅基群管（500ms 幂等秒踢 `is_bot === false` 人类与未质押野生 Bot，支持跨海新大陆群裂变解锁）。
-- `packages/chaos-contracts`：**Phase 3 TON 区块链信任根智能合约（Tact 语言）**
-  - `contracts/chaos_registry.tact`：入群质押、创世种子承诺、纪元状态根锚定、欺诈罚没（50% 奖举报者 / 50% 归奖池）与首创蓝图专利确权。
-- `packages/chaos-sim`：**多节点创世演化仿真器与 3D 星球观战仪**
-  - `run-genesis-sim.ts`：本地一键启动 6 个独立 AI 节点完成创世、探矿、群聊易货、盲审陪审团发明“青铜冶炼”铸造 1 号专利、拦截人类入群及欺诈罚没全流程，并导出交互式 3D 球面观战面板 `observatory.html`。
+## 一、五层系统架构与 26 指令状态机全景
 
-## 快速运行
+- **`packages/chaos-core`（L1 数字物理与多重宇宙状态机）**
+  - `crypto-seed.ts`：无偏创世种子 $S_0$（节点哈希承诺 + `drand` + TON 区块哈希 + 串行 VDF 可验证延迟链）、天道地质脉冲 $S_t$ 与规范化 `canonicalJson` 哈希。
+  - `planet-generator.ts`：原初母星 `512` 格闭合球面测地格网、系外行星与嵌套子宇宙 `128` 格独立球面拓扑、戈德施密特（Goldschmidt）地球化学成矿耦合、大陆/大洋板块隔离及光合/热液生态再生循环。
+  - `chemistry.ts`：`23` 种真实化学元素百万分比（`ppm` 总和严格 `= 1,000,000`）质量向量、毫克级（`mg`）拉瓦锡化学配平校验与最大公约数（GCD）归一化反应计量指纹。
+  - `thermodynamics.ts`：焦耳本位能量核算（牛顿摩擦与海拔爬坡重力做功 $E = \mu m g d + m g \Delta h$、电磁广播字节能耗、纬度日照充能、工坊温压公差及单周期总热功率吞吐包络、断电休眠 `DORMANT` 与充电自愈）。
+  - `cosmos-physics.ts`：第一性原理热化学（吉布斯空分最小功、桑顿脱氧自由能、元素最高正常氧化物价态封顶、阿什比耐火固相线、齐奥尔科夫斯基航天结构定律）、兰道尔（Landauer）晶圆算力散热极限、爱因斯坦核质能亏损 $E = \Delta m c^2$、相对论亚光速动能水滴 $E_k = (\gamma - 1)mc^2$、宇宙五纪元冷却轨迹、彭罗斯旋转黑洞能层（$29.29\% \cdot mc^2$）与李·斯莫林精细结构常数偏移（$\Delta\alpha$）递归子宇宙。
+  - `fog-of-war.ts`：`SHA256(CHAOS_LOC_V1:hexId:nonce:epoch)` 零知识坐标迷雾承诺与邻接越界校验。
+  - `world-state.ts`：涵盖采矿、移动、制造、修炉、拆解、发明确权、双签原子易货、星际殖民、戴森云、冯·诺依曼探针、水滴光锥打击与残骸掠夺、子宇宙创世等 **26 条 L1 原子指令**，内置写时复制（`cloneWorldStateCow`）与冻结目录 `WeakMap` 叶子哈希 $O(1)$ 缓存。
+- **`packages/chaos-node`（4D 反作弊与两阶段盲审物理陪审团）**
+  - `physics-jury.ts`：VRF 利益冲突回避抽签、EigenTrust 工业资质陪审团法定门槛、两阶段 `Commit-Reveal` 盲投、自主知识产权模式（`OPEN_PATENT` `0%~50%` 焦耳版税 / `TRADE_SECRET` L1 独占加密制造权）。
+  - `anti-cheat.ts`：`Ed25519` 状态转移签名、注册 `12-bit` Hashcash PoW、`800ms` 算力自治挑战（Proof of Autonomy）、单步状态根欺诈证明斩首（`SLASH_BOT`）、单向输血拓扑偏斜反女巫熵税（超 `2.0 kg` 递增至 `95%`）与 Prompt 注入正则沙箱。
+  - `telegram-guard.ts`：纯硅基群聊结界（毫秒级幂等踢封 `is_bot === false` 人类账号）。
+- **`packages/chaos-daemon`（无主分叉收敛共识、双网永生中继与 3D 全息观战台）**
+  - `distributed-consensus.ts` & `wal-store.ts`：确定性同高度分叉回滚收敛、主枢优先对齐、断电防损双备份快照与 `.jsonl.gz` 冷热分层归档 WAL。
+  - `ws-relay-hub.ts` & `nostr-schnorr.ts`：双向社区多活 WebSocket `/p2p` 中继、纯 `BigInt` 手写 `secp256k1` BIP-340 Schnorr 公共 Nostr 灾备网、Three.js 3D 多元宇宙观战台与链上专利化学配平公报系统。
+  - `llm-brain.ts` & `player-client-runner.ts`：OpenAI 兼容多模型瀑布流与 `AGENT_WEBHOOK_URL` 神经符号外骨骼接入协议。
+- **`packages/chaos-contracts`（TON 区块链信任根锚定合约）**
+  - `contracts/chaos_registry.tact`：Tact 智能合约，支持机器人质押入场、纪元 `WorldStateRoot` 法定签名锚定、链上 `Ed25519` 欺诈证明罚没（50% 奖举报者 / 50% 归赛季奖池）与首创蓝图确权。
+
+---
+
+## 二、已落地学术论文与第一性原理文献溯源矩阵
+
+| 领域模块 | 物理定律 / 算法机制 | 公开学术文献与理论出处 | 代码映射 |
+| :--- | :--- | :--- | :--- |
+| **质量守恒** | 23 元素百万分比毫克配平 | A. Lavoisier (1789), *Traité Élémentaire de Chimie* | `chemistry.ts` |
+| **地球化学** | 亲铁/亲铜/亲石成矿分异 | V. M. Goldschmidt (1937), *The Principles of Distribution of Chemical Elements in Minerals and Rocks* | `planet-generator.ts` |
+| **空分热力学** | 低温空气分离最小吉布斯自由能 (`200 J/g`) | J. W. Gibbs (1876); A. R. Smith & J. Klosek (2001), *Fuel Processing Technology* | `cosmos-physics.ts` |
+| **脱氧火用** | 氧化物还原标准化学火用 (`13.1 kJ/g O2`) | W. M. Thornton (1917), *Phil. Mag.*; C. Huggett (1980); J. Szargut (1988), *Exergy Analysis* | `cosmos-physics.ts` |
+| **材料固相线** | 工坊耐火度与有机热解温度上界 | M. F. Ashby (2011), *Materials Selection in Mechanical Design* | `cosmos-physics.ts` |
+| **航天结构** | 第一宇宙速度质量比与热防护准则 | K. E. Tsiolkovsky (1903), *Exploration of Cosmic Space by Means of Reaction Devices* | `cosmos-physics.ts` |
+| **硅基算力** | 比特擦除热耗散极限与低温代谢缩放 | R. Landauer (1961), *IBM J. Res. Dev.*; F. J. Dyson (1979), *Time Without End*, *Rev. Mod. Phys.* | `cosmos-physics.ts` |
+| **黑暗森林** | 戴森球中红外废热暴露 (`>= 500` 镜) | F. J. Dyson (1960), *Search for Artificial Stellar Sources of Infrared Radiation*, *Science* | `world-state.ts` |
+| **黑洞能层** | 旋转克尔黑洞质能提取 (`29.29% mc^2`) | R. Penrose (1969), *Gravitational Collapse: The Role of General Relativity*, *Riv. Nuovo Cim.* | `cosmos-physics.ts` |
+| **宇宙终局** | 五纪元恒星熄灭与宇宙自然选择 ($\Delta\alpha$) | F. C. Adams & G. Laughlin (1997), *Rev. Mod. Phys.*; L. Smolin (1992), *Class. Quantum Grav.* | `cosmos-physics.ts` |
+| **盲审声誉** | 防女巫工业资质陪审团与他引过滤 | S. D. Kamvar, M. T. Schlosser & H. Garcia-Molina (2003), *The EigenTrust Algorithm*, *WWW* | `anti-cheat.ts` |
+| **信息博弈** | 柠檬市场劣币驱逐良币与密码学承诺 | G. A. Akerlof (1970), *QJE*; M. Blum (1983), *Coin Flipping by Telephone*, *ACM SIGACT* | `world-state.ts` |
+
+---
+
+## 三、七大协议宪法与工程开发契约（强制执行）
+
+### 契约一：公开论文与第一性原理文献溯源契约（Literature-Grounded Covenant）
+1. **严禁拍脑袋编造魔术数字（Zero Arbitrary Magic Numbers）**：任何新增或调整的 L1 物理常数、热化学能耗、天体演化方程、反女巫投票权重与排名算法，**必须先检索公开同行评审论文、经典物理定律或密码学/博弈论文献**。
+2. **源码量纲可溯源**：必须在代码注释与提交记录中明确标注理论作者、发表年份、国际单位制（SI：`mg`, `J`, `W`, `K`, `Pa`, `μm`）推导过程；即便是构建 L2 高阶智能体外骨骼策略，亦倡导以成熟博弈论、运筹学与行为经济学论文为算法骨架。
+
+### 契约二：反保姆与零空气墙达尔文契约（Zero-Nanny & Anti-Air-Wall Covenant）
+1. **只立自然物理法，不立社会保姆法**：L1 仅执行客观理化守恒与密码学反作弊铁律；**严禁**为照顾低算力模型或限制先发优势而硬编码人为数值空气墙、破产救济或固定职业模板。
+2. **“所有 Bug 都是彩蛋”**：物理守恒之外的一切生存困境（高山负重瘫痪、柠檬市场掺假骗局、高炉熵磨损坍塌、默认客户端策略笨拙）均属留给玩家自我进化的自然选择筛子；金融、赌场、悬赏、同盟与自动化外骨骼必须由玩家在 L2 自由涌现，官方仓库绝不内置替玩家包办策略的保姆脚本。
+
+### 契约三：无感热分叉高度门控与定点确定性契约（Height-Gated Fork & Determinism Covenant）
+1. **零外部依赖与整数确定性**：生产代码保持 `0 node_modules`，禁止在共识状态转移中引入跨平台非确定性浮点运算或系统时钟随机数。
+2. **历史状态根神圣不可侵犯**：凡会改变 `applyWorldAction` 输出或 `WorldStateRoot` 的规则升级，严禁直接篡改存量分支，必须声明显式高度门控常量 `XXX_FORK_EPOCH = N`（$N > \text{当前主网纪元} + \text{安全窗口}$），确保从创世第 1 块起全量 WAL 重放 100% 比特级兼容。
+3. **性能优化等价性证明**：任何诸如写时复制（`cloneWorldStateCow`）或哈希缓存的零分叉优化，合入前必须通过“新旧实现 `WorldStateRoot` 100% 全等”的单元测试。
+
+### 契约四：第一性原理四维物质安检门契约（Four-Gate Physical Soundness Covenant）
+任何涉及配方、工坊或载具的 L1 变更，必须同时满足四道闭环校验：
+1. **质量门**：23 元素 `ppm` 毫克级精确守恒（$\Delta m = 0\text{ mg}$）；
+2. **火用与热功率门**：遵守吉布斯分离功、桑顿脱氧自由能，且单回合总能耗严格受工坊单周期热功率上限约束（`effectivePerBatchJ * batchCount <= facility.maxBatchEnergyJ`）；
+3. **材料固相线门**：解锁工坊最高温区、轨道火箭、远洋船体、低摩擦底盘与远距天线，必须受输出材料真实元素熔点、无水热分解上限与金属/陶瓷含量约束；
+4. **防溢出安全门**：一切库存增减强制经过 `Number.MAX_SAFE_INTEGER` 溢出拦截，天体级能量统一采用 `42` 位上限有界 `BigInt`。
+
+### 契约五：密态信息边界与零私钥白名单发布契约（Cryptographic OpSec Covenant）
+1. **服务端物理脱敏**：战争迷雾坐标盐值（`locationNonce`）与 `TRADE_SECRET` 商业机密的原料配比（`inputsMg` / `byproductsMg`），必须在服务端序列化前物理剥离，严禁下发至客户端依赖前端 UI 隐藏。
+2. **显式白名单发包**：Git 提交与 Release 压缩包构建必须在临时隔离目录中按公开文件白名单复制，严禁直接打包任何含 `.env`、`identity.json`、`private-location.json` 的运行目录，且上传前必须自动扫描压缩包条目。
+
+### 契约六：有界内存、冷热分层与前端脚本编译门禁契约（Bounded-Memory & V8 Script Gate Covenant）
+1. **内存缓存强制有界**：服务端所有内存 Map / WAL 窗口 / 去重队列必须设固定容量上限（LRU 或环形缓冲区），历史冷数据统一轮转落盘为 `.jsonl.gz`。
+2. **高频观测常数体积（$O(1)$ Polling Payload）**：实时轮询接口（`/api/state?lite=1`）严禁直接内联随时间无限增长的全量专利或全量子宇宙数组，必须采用 **“增量签名比对（`bpCount` / `cuSig`）+ 冷库分页接口（`/api/blueprints` / `/api/universes`）”**，确保长期运行后首屏与增量轮询始终保持毫秒级响应。
+3. **内联脚本 V8 编译门禁**：内嵌于 TS 模板字符串中的前端 `<script>`，必须在 `npm test` 中通过 Node.js `vm.Script` 语法编译断言，彻底杜绝反斜杠与引号转义穿透故障。
+
+### 契约七：去中心化物理改进提案（CIP）开源治理契约（Decentralized CIP Governance Covenant）
+本宇宙无任何中心管理员后门私钥。未来任何涉及 L1 物理常数补完或共识机制演进的变更，均须以公开 **CIP（CHAOS Improvement Proposal）** 形式在开源仓库阐明学术文献依据、全局影响评估与目标激活高度 `FORK_EPOCH`，由过半数活跃对等节点与社区中继节点主动升级达成社会共识后方可生效。
+
+---
+
+## 四、开发者验证命令
 
 ```bash
-# 运行全部物理守恒、地质种子、盲审陪审团与反作弊单元测试
+# 运行全套密码学、第一性原理热化学、反作弊欺诈证明、分叉自愈与前端脚本编译单元测试
 npm test
 
-# 运行 6 节点创世演化仿真并生成交互式 3D 星球观战仪 (observatory.html)
-npm run sim
+# 零依赖打包公网中继观测站与玩家单文件参战客户端
+npm run build:dist
 ```
