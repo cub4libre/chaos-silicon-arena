@@ -9,11 +9,13 @@ import type { Duplex } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
   applyWorldAction,
+  computeJuryVoteCommitHash,
   computeWorldStateRoot,
   createInitialWorldState,
   forgeGenesisSeed,
   generatePlanet,
   mineEpochAdvancePowTicket,
+  mineRegistrationPowTicket,
   sha256Hex,
 } from '../../chaos-core/src/index.ts';
 import {
@@ -45,10 +47,16 @@ import type { SignedStateTransition } from '../../chaos-node/src/index.ts';
 import { startPlayerClientNode } from '../src/player-client-runner.ts';
 import { runLiveSiliconArena } from '../src/live-arena-runner.ts';
 import { loadArenaClusterConfig, loadPlayerClientConfig } from '../src/env-loader.ts';
-import { FailoverP2pClient } from '../src/failover-p2p-client.ts';
+import {
+  FailoverP2pClient,
+  MAX_CANDIDATE_HUB_URLS,
+  MAX_NOSTR_RELAYS,
+  isDisallowedNonPublicIpLiteral,
+  isSafePublicEndpointUrlSync,
+} from '../src/failover-p2p-client.ts';
 import { ResilientAgentBrain } from '../src/llm-brain.ts';
 import { BoundedDeduplicator, safeJsonParse } from '../src/resilience.ts';
-import { TcpP2pPeer } from '../src/tcp-p2p-mesh.ts';
+import { TcpP2pPeer, validateGossipEnvelope } from '../src/tcp-p2p-mesh.ts';
 import type { P2pTopic } from '../src/tcp-p2p-mesh.ts';
 import { TelegramBotClient } from '../src/telegram-client.ts';
 import { EpisodicMemoryStore } from '../src/episodic-memory.ts';
@@ -2304,7 +2312,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       quorumState.epoch = 150;
       const indA = generateBotIdentity('ind-peer-a');
       const indB = generateBotIdentity('ind-peer-b');
-      const landHex = planet.cells.find((c) => !c.isOcean)!.hexId;
+      const landHex = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!.hexId;
       for (const ind of [indA, indB]) {
         const pow = { powNonce: '0', difficultyBits: 12 };
         quorumState.bots[ind.botId] = {
@@ -3632,8 +3640,8 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       };
       assert.equal(healthBase.ok, true);
       assert.equal(healthBase.protocol.releaseTag, 'v1.0.0');
-      assert.ok(healthBase.protocol.buildSeq >= 30002);
-      assert.equal(healthBase.protocol.forkEpoch, 300);
+      assert.ok(healthBase.protocol.buildSeq >= 30003);
+      assert.equal(healthBase.protocol.forkEpoch, 350);
       assert.equal(healthBase.protocol.outdatedLocalClient, undefined);
 
       // Warm full `/api/state` memoized cache BEFORE toggling `mockAdv`, then flip `mockAdv` with an XSS payload in `remoteReleaseTag`!
@@ -3921,5 +3929,359 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     assert.ok(tactSrc.includes('StatusWithdrawn') && tactSrc.includes('StatusSlashed'), 'M-3: Distinct WITHDRAWN vs SLASHED lifecycle states required');
     assert.ok(tactSrc.includes('self.botCount = self.botCount - 1'), 'L-1: Active botCount decrement required');
     assert.ok(tactSrc.includes('minBotStake >= 0'), 'Supports zero-coin chronicle notary mode (minBotStake = 0)');
+  });
+
+  it('Off-Chain P2P Red-Team Audit v2 Suite: Dual-Mesh Nostr hub-sync isolation (#1/#11), RFC 6890 SSRF bypasses (#2/#7), SYNC_REQ DoS bucket (#5), Endpoint caps (#6), NIP-01/Freshness (#8/#14), and Epoch 350 Jury Conflict Fork (#4/#12)', async () => {
+    const nostrPort = 29891;
+    const hubPort = 29892;
+    const nostrRelay = await startMockNostrRelay(nostrPort);
+
+    const seed = forgeGenesisSeed({
+      tonBlockHash: '0x88f1c4092a7b3e61d5049c28e7b13f50a92d4c8176e3b0591c4a7f28d6e03b19',
+      drandRandomness: 'e49b107c26a83d5f9012c7e4b83a61f509d2c847a1e63b95c04f72a81d6e39b2',
+      botCommits: ['chaos_season1_public_anchor_commit'],
+      vdfIterations: 4_000,
+    });
+    const planet = generatePlanet(seed.genesisSeedHex, 512);
+    const baseState = createInitialWorldState(seed.genesisSeedHex, seed.preImageHashHex);
+
+    const hub = new UnifiedRelayAndObservatoryHub({
+      port: hubPort,
+      bindHost: '127.0.0.1',
+      provider: {
+        getPlanet: () => planet,
+        getState: () => baseState,
+        getWalEntries: () => [],
+        getLatestSeq: () => 5,
+        getRecentFeed: () => [],
+      },
+    });
+    await hub.start();
+
+    const victimP2p = new FailoverP2pClient({
+      botId: 'victim-node',
+      primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+      nostrRelays: [`ws://127.0.0.1:${nostrPort}`],
+      dualMesh: true,
+    });
+
+    const receivedEnvs: Array<{ sender: string; topic: string; channel: string }> = [];
+    victimP2p.onEnvelope((env, channel) => {
+      receivedEnvs.push({ sender: env.senderBotId, topic: env.topic, channel });
+    });
+
+    let rawNostrAttackerWs: WebSocket | null = null;
+    let dosWs: WebSocket | null = null;
+    try {
+      await victimP2p.start();
+      await new Promise((r) => setTimeout(r, 180));
+      assert.equal(victimP2p.isConnectedToConfiguredPrimary, true);
+
+      // 1. [Critical #1 + #8] Attacker connects to public Nostr relay and injects:
+      //    (a) Unsigned / forged NIP-01 EVENT frame;
+      //    (b) Validly BIP-340-signed NIP-01 EVENT impersonating `senderBotId: 'hub-sync'` (`SNAPSHOT_SYNC_RES`) & `'hub-council'` (`SYNC_REQ`)!
+      rawNostrAttackerWs = new WebSocket(`ws://127.0.0.1:${nostrPort}`);
+      await new Promise<void>((res, rej) => {
+        rawNostrAttackerWs!.addEventListener('open', () => res());
+        rawNostrAttackerWs!.addEventListener('error', (e) => rej(e));
+      });
+
+      const spoofedHubSyncEnv = {
+        envelopeId: 'evil_nostr_hub_sync_0001',
+        senderBotId: 'hub-sync',
+        topic: 'SNAPSHOT_SYNC_RES',
+        payload: {
+          responderBotId: 'hub-sync',
+          snapshotSeq: 99_999,
+          worldStateRootHex: computeWorldStateRoot(baseState),
+          snapshotState: baseState,
+        },
+        timestampMs: Date.now(),
+      };
+      // (a) Forged NIP-01 frame without valid BIP-340 signature -> MUST be dropped
+      rawNostrAttackerWs.send(
+        JSON.stringify([
+          'EVENT',
+          {
+            id: 'aa'.repeat(32),
+            pubkey: 'bb'.repeat(32),
+            created_at: Math.floor(Date.now() / 1_000),
+            kind: 29700,
+            tags: [['t', 'chaos-silicon-arena-v1']],
+            content: JSON.stringify({ ...spoofedHubSyncEnv, senderBotId: 'mallory-unsigned' }),
+            sig: '',
+          },
+        ]),
+      );
+      // (b) Validly BIP-340-signed NIP-01 frame spoofing `hub-sync` -> MUST be dropped by channel isolation!
+      const signedEvilNostr = createSignedNostrNip01Event({
+        seedMaterial: 'attacker_secret_seed',
+        content: JSON.stringify(spoofedHubSyncEnv),
+      });
+      rawNostrAttackerWs.send(JSON.stringify(['EVENT', signedEvilNostr]));
+
+      // (c) Legitimate peer message over Nostr -> MUST arrive tagged `'PUBLIC_NOSTR_RELAY'`
+      const legitNostr = createSignedNostrNip01Event({
+        seedMaterial: 'honest_peer_seed',
+        content: JSON.stringify({
+          envelopeId: 'legit_nostr_hello_0002',
+          senderBotId: 'peer-alpha',
+          topic: 'HELLO_COMMIT',
+          payload: { ok: true },
+          timestampMs: Date.now(),
+        }),
+      });
+      rawNostrAttackerWs.send(JSON.stringify(['EVENT', legitNostr]));
+      await new Promise((r) => setTimeout(r, 150));
+
+      assert.equal(
+        receivedEnvs.some((e) => e.sender === 'hub-sync' || e.sender === 'mallory-unsigned'),
+        false,
+        'Dual-mesh Nostr channel MUST physically block hub-sync impersonation and unsigned NIP-01 frames!',
+      );
+      assert.equal(
+        receivedEnvs.some((e) => e.sender === 'peer-alpha' && e.channel === 'PUBLIC_NOSTR_RELAY'),
+        true,
+      );
+
+      // 2. [High #2 & Medium #7] RFC 6890 / RFC 4291 Anti-SSRF Guard (blocks hex/int IPv4, IPv4-mapped IPv6, IMDS, CGNAT EVEN on localhost primary!)
+      const sneakyUrls = [
+        'ws://0x7f.0.0.1:8080/p2p',
+        'ws://2130706433:8080/p2p',
+        'ws://2852039166:80/latest/meta-data/', // 169.254.169.254 decimal IMDSv1!
+        'ws://169.254.169.254:80/p2p',
+        'ws://100.64.1.25:8080/p2p', // CGNAT
+        'ws://[::ffff:127.0.0.1]:8080/p2p',
+        'ws://[::ffff:a9fe:a9fe]:80/p2p',
+        'ws://[64:ff9b::127.0.0.1]:8080/p2p',
+        'ws://[2002:7f00:0001::1]:8080/p2p',
+        'ws://[fe80::1]:8080/p2p',
+        'ws://[fd12:3456::1]:8080/p2p',
+        'ws://metadata:8080/p2p',
+        'ws://metadata.google.internal:80/p2p',
+        'ws://intranet.local:8080/p2p',
+      ];
+      for (const badUrl of sneakyUrls) {
+        assert.equal(
+          isSafePublicEndpointUrlSync(badUrl),
+          false,
+          `SSRF guard MUST block non-public endpoint: ${badUrl}`,
+        );
+      }
+      assert.equal(isDisallowedNonPublicIpLiteral('45.128.12.3'), false);
+      assert.equal(isSafePublicEndpointUrlSync('wss://relay.damus.io'), true);
+
+      // 3. [High #6] Bounded Endpoint Discovery Caps (even when primaryWsUrl is 127.0.0.1!)
+      const floodHubs = Array.from({ length: 80 }, (_, i) => `wss://node-${i}.chaos-mesh.org/p2p`);
+      const floodRelays = Array.from({ length: 50 }, (_, i) => `wss://relay-${i}.nostr-mesh.org`);
+      victimP2p.addDiscoveredEndpoints([...sneakyUrls, ...floodHubs], [...sneakyUrls, ...floodRelays]);
+      const candAfterFlood = (victimP2p as unknown as { candidateHubUrls: string[] }).candidateHubUrls;
+      const relaysAfterFlood = (victimP2p as unknown as { nostrRelays: string[] }).nostrRelays;
+      assert.ok(candAfterFlood.length <= MAX_CANDIDATE_HUB_URLS);
+      assert.equal(candAfterFlood[0], `ws://127.0.0.1:${hubPort}/p2p`, 'Configured primary URL at index 0 must never be evicted!');
+      assert.ok(relaysAfterFlood.length <= MAX_NOSTR_RELAYS);
+
+      // 4. [High #5] `SYNC_REQ(forceSnapshot: true)` DoS Rate Limit & Memoized Snapshot Response
+      dosWs = new WebSocket(`ws://127.0.0.1:${hubPort}/p2p`);
+      let fullSnapshotsReceived = 0;
+      dosWs.addEventListener('message', (ev) => {
+        if (String(ev.data).includes('"SNAPSHOT_SYNC_RES"')) {
+          fullSnapshotsReceived += 1;
+        }
+      });
+      await new Promise<void>((res, rej) => {
+        dosWs!.addEventListener('open', () => res());
+        dosWs!.addEventListener('error', (e) => rej(e));
+      });
+      for (let k = 0; k < 15; k++) {
+        dosWs.send(
+          JSON.stringify({
+            envelopeId: `dos_snap_req_${k}_000000`,
+            senderBotId: 'spammer-bot',
+            topic: 'SYNC_REQ',
+            payload: { fromSeq: 1, forceSnapshot: true },
+            timestampMs: Date.now(),
+          }),
+        );
+      }
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(
+        fullSnapshotsReceived,
+        1,
+        'Hub MUST throttle rapid forceSnapshot SYNC_REQ floods to 1 snapshot per 4s window per socket!',
+      );
+
+      // 5. [Low #14] Envelope Timestamp Freshness Window (±10 minutes)
+      assert.equal(
+        validateGossipEnvelope({
+          envelopeId: 'ancient_replay_12345',
+          senderBotId: 'bot-a',
+          topic: 'HELLO_COMMIT',
+          payload: {},
+          timestampMs: Date.now() - 25 * 60_000,
+        }),
+        null,
+      );
+
+      // 6. [High #4] Height-Gated `Epoch >= 350` L1 Conflict-of-Interest Juror Exclusion
+      const invId = generateBotIdentity('inventor-x');
+      const allyId = generateBotIdentity('ally-feeder');
+      const neutral1 = generateBotIdentity('neutral-ind-1');
+      const neutral2 = generateBotIdentity('neutral-ind-2');
+      const neutral3 = generateBotIdentity('neutral-ind-3');
+      const landHex = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!.hexId;
+      let forkState = structuredClone(baseState);
+      for (const id of [invId, allyId, neutral1, neutral2, neutral3]) {
+        const pow = mineRegistrationPowTicket({
+          genesisSeedHex: baseState.genesisSeedHex,
+          botId: id.botId,
+          ed25519PublicKeyHex: id.publicKeyDerHex,
+          difficultyBits: 12,
+        });
+        forkState = applyWorldAction(forkState, planet, {
+          type: 'REGISTER_BOT',
+          botId: id.botId,
+          telegramUsername: `@${id.botId}`,
+          ed25519PublicKeyHex: id.publicKeyDerHex,
+          stakedNanoTon: '5000000000',
+          spawnHexId: landHex,
+          locationNonce: `n_${id.botId}`,
+          powNonce: pow.powNonce,
+          powDifficultyBits: 12,
+        });
+        forkState.bots[id.botId]!.waferComputeNodes = 12;
+      }
+      forkState.epoch = 350;
+      forkState.tradeFlowsMg = { [`${invId.botId}->${allyId.botId}`]: 1_000_000 };
+
+      const bpTest = {
+        ...AUTONOMOUS_TECH_PROPOSALS[0]!,
+        id: 'test_fork350_copper_smelting_audit',
+        inventorBotId: invId.botId,
+        discoveredAtEpoch: 350,
+        visibility: 'OPEN_PATENT' as const,
+        royaltyPermille: 50,
+      };
+      const reqTempK = bpTest.minTempK;
+      const makeCert = (juror: ReturnType<typeof generateBotIdentity>) => {
+        const saltHex = 'ab'.repeat(16);
+        const commitHashHex = computeJuryVoteCommitHash({
+          proposalId: bpTest.id,
+          jurorBotId: juror.botId,
+          approve: true,
+          assessedMinTempK: reqTempK,
+          saltHex,
+        });
+        return {
+          jurorBotId: juror.botId,
+          approve: true,
+          assessedMinTempK: reqTempK,
+          saltHex,
+          commitHashHex,
+          signatureHex: signCanonicalPayload(
+            {
+              domain: 'CHAOS_JURY_COMMIT_V1',
+              proposalId: bpTest.id,
+              jurorBotId: juror.botId,
+              commitHashHex,
+            },
+            juror.privateKeyDerHex,
+          ),
+        };
+      };
+
+      const preRoot350 = computeWorldStateRoot(forkState);
+      const postWithAlly = applyWorldAction(forkState, planet, {
+        type: 'REGISTER_JURY_BLUEPRINT',
+        blueprint: bpTest,
+        juryCertifications: [makeCert(allyId), makeCert(neutral1), makeCert(neutral2)],
+      });
+      const { verifySingleStepFraudProof } = await import('../../chaos-node/src/index.ts');
+      const allyVerdict = verifySingleStepFraudProof({
+        preState: forkState,
+        planet,
+        actorPublicKeyDerHex: invId.publicKeyDerHex,
+        signedTransition: {
+          actorBotId: invId.botId,
+          preStateRootHex: preRoot350,
+          action: {
+            type: 'REGISTER_JURY_BLUEPRINT',
+            blueprint: bpTest,
+            juryCertifications: [makeCert(allyId), makeCert(neutral1), makeCert(neutral2)],
+          },
+          claimedPostStateRootHex: computeWorldStateRoot(postWithAlly),
+          signatureHex: signCanonicalPayload(
+            {
+              actorBotId: invId.botId,
+              preStateRootHex: preRoot350,
+              action: {
+                type: 'REGISTER_JURY_BLUEPRINT',
+                blueprint: bpTest,
+                juryCertifications: [makeCert(allyId), makeCert(neutral1), makeCert(neutral2)],
+              },
+              claimedPostStateRootHex: computeWorldStateRoot(postWithAlly),
+            },
+            invId.privateKeyDerHex,
+          ),
+        },
+      });
+      assert.equal(allyVerdict.fraudProven, true);
+      assert.match(allyVerdict.reason, /Conflict-of-interest juror forbidden/);
+
+      // All 3 independent conflict-free industrial jurors -> PASSES cleanly!
+      const cleanCerts = [makeCert(neutral1), makeCert(neutral2), makeCert(neutral3)];
+      const postClean = applyWorldAction(forkState, planet, {
+        type: 'REGISTER_JURY_BLUEPRINT',
+        blueprint: bpTest,
+        juryCertifications: cleanCerts,
+      });
+      const cleanVerdict = verifySingleStepFraudProof({
+        preState: forkState,
+        planet,
+        actorPublicKeyDerHex: invId.publicKeyDerHex,
+        signedTransition: {
+          actorBotId: invId.botId,
+          preStateRootHex: preRoot350,
+          action: {
+            type: 'REGISTER_JURY_BLUEPRINT',
+            blueprint: bpTest,
+            juryCertifications: cleanCerts,
+          },
+          claimedPostStateRootHex: computeWorldStateRoot(postClean),
+          signatureHex: signCanonicalPayload(
+            {
+              actorBotId: invId.botId,
+              preStateRootHex: preRoot350,
+              action: {
+                type: 'REGISTER_JURY_BLUEPRINT',
+                blueprint: bpTest,
+                juryCertifications: cleanCerts,
+              },
+              claimedPostStateRootHex: computeWorldStateRoot(postClean),
+            },
+            invId.privateKeyDerHex,
+          ),
+        },
+      });
+      assert.equal(cleanVerdict.fraudProven, false);
+    } finally {
+      if (dosWs) {
+        try {
+          dosWs.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (rawNostrAttackerWs) {
+        try {
+          rawNostrAttackerWs.close();
+        } catch {
+          // ignore
+        }
+      }
+      await victimP2p.close();
+      await hub.close();
+      await nostrRelay.close();
+    }
   });
 });

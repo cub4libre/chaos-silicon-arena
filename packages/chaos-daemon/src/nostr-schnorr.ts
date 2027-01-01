@@ -248,7 +248,10 @@ export interface SignedNostrNip01Event {
 }
 
 /**
- * Derives a deterministic valid secp256k1 keypair for NIP-01 Nostr relay transport and signs the event!
+ * Signs a NIP-01 Nostr relay transport envelope using an ephemeral or caller-supplied
+ * secp256k1 BIP-340 Schnorr keypair so public Nostr relays validate event framing integrity.
+ * NOTE: Nostr NIP-01 signatures authenticate outer relay transport framing ONLY;
+ * peer identity & state-transition authority are strictly enforced by inner `Ed25519` signatures!
  */
 export function createSignedNostrNip01Event(params: {
   seedMaterial: string;
@@ -281,6 +284,22 @@ export function createSignedNostrNip01Event(params: {
 }
 
 export function verifySignedNostrNip01Event(ev: SignedNostrNip01Event): boolean {
+  if (
+    !ev ||
+    typeof ev.id !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(ev.id) ||
+    typeof ev.pubkey !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(ev.pubkey) ||
+    typeof ev.sig !== 'string' ||
+    !/^[0-9a-f]{128}$/.test(ev.sig) ||
+    typeof ev.created_at !== 'number' ||
+    !Number.isFinite(ev.created_at) ||
+    typeof ev.kind !== 'number' ||
+    !Array.isArray(ev.tags) ||
+    typeof ev.content !== 'string'
+  ) {
+    return false;
+  }
   const expectedId = sha256Hex(
     JSON.stringify([0, ev.pubkey, ev.created_at, ev.kind, ev.tags, ev.content]),
   );

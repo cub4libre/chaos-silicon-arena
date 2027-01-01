@@ -46,6 +46,8 @@ export interface InventionProposal {
 export function selectConflictFreeJury(params: {
   epochPulseHashHex: string;
   proposalId: string;
+  /** Optional scale-invariant stoichiometric fingerprint (`computeCanonicalReactionFingerprint`), immune to proposalId grinding! */
+  reactionFingerprintHex?: string;
   proposerBotId: string;
   candidateBotIds: string[];
   tradeGraph: TradeGraphTracker;
@@ -62,11 +64,12 @@ export function selectConflictFreeJury(params: {
     );
   }
 
+  const ungrindableSeed = params.reactionFingerprintHex || params.proposalId;
   const ranked = eligible
     .map((botId) => ({
       botId,
       vrfTicket: sha256Hex(
-        `CHAOS_VRF_JURY_V1:${params.epochPulseHashHex}:${params.proposalId}:${botId}`,
+        `CHAOS_VRF_JURY_V1:${params.epochPulseHashHex}:${ungrindableSeed}:${botId}`,
       ),
     }))
     .sort((a, b) => a.vrfTicket.localeCompare(b.vrfTicket));

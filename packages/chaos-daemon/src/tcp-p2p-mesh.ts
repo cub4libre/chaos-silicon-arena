@@ -33,7 +33,13 @@ export interface P2pGossipEnvelope<TPayload = unknown> {
   timestampMs: number;
 }
 
-export function validateGossipEnvelope(rawObj: unknown): P2pGossipEnvelope | null {
+/** Maximum tolerated envelope wall-clock skew (±10 minutes) to block ancient replay injection */
+export const MAX_GOSSIP_CLOCK_SKEW_MS = 10 * 60_000;
+
+export function validateGossipEnvelope(
+  rawObj: unknown,
+  nowMs: number = Date.now(),
+): P2pGossipEnvelope | null {
   if (!isRecord(rawObj)) return null;
   if (
     typeof rawObj['envelopeId'] !== 'string' ||
@@ -45,7 +51,8 @@ export function validateGossipEnvelope(rawObj: unknown): P2pGossipEnvelope | nul
     typeof rawObj['topic'] !== 'string' ||
     !TOPIC_SET.has(rawObj['topic']) ||
     typeof rawObj['timestampMs'] !== 'number' ||
-    !Number.isFinite(rawObj['timestampMs'])
+    !Number.isFinite(rawObj['timestampMs']) ||
+    Math.abs(nowMs - rawObj['timestampMs']) > MAX_GOSSIP_CLOCK_SKEW_MS
   ) {
     return null;
   }

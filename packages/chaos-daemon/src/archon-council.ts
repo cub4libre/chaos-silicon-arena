@@ -394,11 +394,24 @@ export class DecentralizedArchonCouncil {
     return [...set].sort();
   }
 
-  getDiscoveredHubUrls(nowMs = Date.now()): string[] {
+  getDiscoveredHubUrls(nowMs = Date.now(), knownWorldState?: WorldState): string[] {
     this.pruneExpiredPeers(nowMs);
+    const hasRegisteredBots =
+      knownWorldState !== undefined && Object.keys(knownWorldState.bots).length > 0;
     const urls = new Set<string>();
     for (const { hb } of this.livePeers.values()) {
-      if (hb.publicHubWsUrl && (hb.publicHubWsUrl.startsWith('ws://') || hb.publicHubWsUrl.startsWith('wss://'))) {
+      if (urls.size >= 16) break;
+      if (hasRegisteredBots) {
+        const regBot = knownWorldState?.bots[hb.botId];
+        if (!regBot || regBot.status === 'SLASHED' || regBot.ed25519PublicKeyHex !== hb.ed25519PublicKeyHex) {
+          continue;
+        }
+      }
+      if (
+        hb.publicHubWsUrl &&
+        hb.publicHubWsUrl.length <= 256 &&
+        (hb.publicHubWsUrl.startsWith('ws://') || hb.publicHubWsUrl.startsWith('wss://'))
+      ) {
         urls.add(hb.publicHubWsUrl);
       }
     }

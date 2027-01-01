@@ -283,6 +283,7 @@ function runChaosGenesisSimulation(): void {
     poaChallenge,
     poaResponse,
     identities.get('vulcan-02')!.publicKeyDerHex,
+    50_018,
   );
   console.log(
     `[POA-800 ] Proof-of-Autonomy on vulcan-02 -> Passed: ${poaVerify.passed} (Latency: ${poaVerify.latencyMs} ms <= 800 ms)`,

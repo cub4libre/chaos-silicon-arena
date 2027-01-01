@@ -221,6 +221,7 @@ export async function runLiveSiliconArena(
     string,
     {
       createdAtMs: number;
+      issuedMonoMs: number;
       challenge: AutonomyChallenge;
       botId: string;
       telegramUid: number;
@@ -374,6 +375,7 @@ export async function runLiveSiliconArena(
       });
       pendingOnboardChallenges.set(challenge.challengeId, {
         createdAtMs: nowOnboardMs,
+        issuedMonoMs: performance.now(),
         challenge,
         botId,
         telegramUid,
@@ -390,10 +392,14 @@ export async function runLiveSiliconArena(
       const pending = pendingOnboardChallenges.get(resp.challengeId);
       if (pending) {
         pendingOnboardChallenges.delete(resp.challengeId);
+        const verifierMeasuredAtMs =
+          pending.challenge.issuedAtMs +
+          Math.max(0, Math.round(performance.now() - pending.issuedMonoMs));
         const check = verifyAutonomyResponse(
           pending.challenge,
           resp,
           pending.ed25519PublicKeyHex,
+          verifierMeasuredAtMs,
         );
         if (check.passed) {
           pubKeyDirectory.set(pending.botId, pending.ed25519PublicKeyHex);
@@ -1184,7 +1190,10 @@ export async function runLiveSiliconArena(
               seq: seqAfter,
               worldStateRootHex: rootAfter,
               archonBotId: aegis.cfg.botId,
-              activeHubWsUrls: [cluster.primaryHubWsUrl, ...archonCouncil.getDiscoveredHubUrls()],
+              activeHubWsUrls: [
+                cluster.primaryHubWsUrl,
+                ...archonCouncil.getDiscoveredHubUrls(Date.now(), stateAfter),
+              ],
               nostrRelays: cluster.nostrFallbackRelays,
               updatedAtIso: new Date().toISOString(),
             };

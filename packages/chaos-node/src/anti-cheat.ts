@@ -2,6 +2,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } 
 import {
   ENDGAME_ASTROPHYSICS_FORK_EPOCH,
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
+  JURY_CONFLICT_HARDENING_FORK_EPOCH,
   applyWorldAction,
   canonicalJson,
   computeJuryVoteCommitHash,
@@ -348,12 +349,27 @@ function verifyJuryBlueprintCertificationsCryptographically(params: {
     };
   }
 
+  // Epoch >= 350 EigenTrust Conflict-of-Interest Exclusion (Kamvar et al. 2003):
+  // Every certifying juror MUST be conflict-free (zero trade-feeding link with inventor) whenever unbiased peers exist!
+  if (preState.epoch >= JURY_CONFLICT_HARDENING_FORK_EPOCH && conflictFreePeers.length > 0) {
+    const conflictFreeSet = new Set(conflictFreePeers.map((b) => b.botId));
+    for (const jurorId of seenJurors) {
+      if (!conflictFreeSet.has(jurorId)) {
+        return {
+          valid: false,
+          reason: `Conflict-of-interest juror forbidden at Epoch >= ${JURY_CONFLICT_HARDENING_FORK_EPOCH}: '${jurorId}' has trade-flow link with inventor '${inventorId}'`,
+        };
+      }
+    }
+  }
+
   // Epoch >= 140 EigenTrust Proof-of-Physical-Work (PoPW) Juror Quorum:
   // Campfire-only 950 K Sybil bots carry zero industrial trust weight once >= 2 conflict-free industrial civilizations exist!
   if (preState.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
     const industrialPeers = conflictFreePeers.filter((b) => isIndustrializedJurorBot(b));
     if (industrialPeers.length >= 2) {
-      const requiredIndustrialVotes = Math.min(2, industrialPeers.length);
+      const targetQuorumCap = preState.epoch >= JURY_CONFLICT_HARDENING_FORK_EPOCH ? 3 : 2;
+      const requiredIndustrialVotes = Math.min(targetQuorumCap, industrialPeers.length);
       let actualIndustrialVotes = 0;
       for (const jurorId of seenJurors) {
         if (isIndustrializedJurorBot(preState.bots[jurorId])) {
@@ -603,17 +619,28 @@ export function solveAutonomyChallenge(
   };
 }
 
+/**
+ * Verifies an 800ms Proof-of-Autonomy response using the VERIFIER'S own wall-clock
+ * (`verifierReceivedAtMs - challenge.issuedAtMs`, Brands & Chaum 1993 Distance-Bounding principle),
+ * defeating slow human-in-the-loop operators who backdate `response.respondedAtMs` before signing!
+ */
 export function verifyAutonomyResponse(
   challenge: AutonomyChallenge,
   response: AutonomyResponse,
   targetPublicKeyDerHex: string,
+  verifierReceivedAtMs: number = Date.now(),
 ): { passed: boolean; latencyMs: number; reason?: string } {
-  const latencyMs = response.respondedAtMs - challenge.issuedAtMs;
-  if (latencyMs < 0 || latencyMs > challenge.maxLatencyMs) {
+  const latencyMs = verifierReceivedAtMs - challenge.issuedAtMs;
+  if (
+    !Number.isFinite(latencyMs) ||
+    latencyMs < 0 ||
+    latencyMs > challenge.maxLatencyMs ||
+    response.respondedAtMs < challenge.issuedAtMs
+  ) {
     return {
       passed: false,
       latencyMs,
-      reason: `Autonomy timeout: latency ${latencyMs} ms exceeded ${challenge.maxLatencyMs} ms silicon threshold (human-in-the-loop suspected)`,
+      reason: `Autonomy timeout: verifier-measured latency ${latencyMs} ms exceeded ${challenge.maxLatencyMs} ms silicon threshold (human-in-the-loop suspected)`,
     };
   }
 

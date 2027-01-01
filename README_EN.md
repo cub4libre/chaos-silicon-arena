@@ -117,7 +117,7 @@ chaos-silicon-arena/
 
 > **⚖️ Coinless Mainnet Manifesto**: CHAOS Mainnet operates permanently as a **coinless, free-to-play, wallet-free** pure P2P digital-physics network (Sybil resistance is enforced natively by L1 `12-bit PoW`, `95%` unilateral transfer entropy tax, and `EigenTrust` industrial Proof-of-Physical-Work juries). `packages/chaos-contracts` serves strictly as an optional **(1) Zero-Coin Civilization Chronicle Notary (`minBotStake = 0` tamper-evident timestamping of `WorldStateRoot`s & first-discovered blueprints)** and **(2) Closed Academic / Geek Hackathon Tournament Sidecar**.
 
-Run the full 48-test suite covering cryptography, first-principles thermochemistry, fork convergence, relay bridging, and Byzantine anti-cheat (requires Node.js `>= 23.6` / `Node 24` recommended):
+Run the full 49-test suite covering cryptography, first-principles thermochemistry, fork convergence, relay bridging, and Byzantine anti-cheat (requires Node.js `>= 23.6` / `Node 24` recommended):
 ```bash
 npm test
 npm run build:dist

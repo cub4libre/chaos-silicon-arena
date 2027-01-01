@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T14:49:11.216Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T16:08:00.106Z
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * Required Notice: Copyright (c) 2026-2027 cub4libre (https://github.com/cub4libre/chaos-silicon-arena)
  * Noncommercial / Personal / Research / Free Community Relay use permitted; commercial use requires written license.
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
-import { createConnection, createServer } from 'node:net';
+import { createConnection, createServer, isIP } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
@@ -659,14 +660,23 @@ const FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH = 141;
 const ENDGAME_ASTROPHYSICS_FORK_EPOCH = 300;
 
 /**
+ * Hard-fork Epoch activation height for EigenTrust Conflict-Free Multi-Juror Hardening
+ * (Kamvar, Schlosser & Garcia-Molina 2003, WWW: every certifying juror must have zero
+ * bilateral/unilateral trade-flow conflict with the proposer, and industrial PoPW quorum
+ * scales up to 3 independent industrialized civilizations).
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 350).
+ */
+const JURY_CONFLICT_HARDENING_FORK_EPOCH = 350;
+
+/**
  * Out-of-Band Protocol Fork-ID & Monotonic Build Descriptor
  * - Grounded in Buterin, Szilágyi & Beregszaszi (2019), Ethereum EIP-2124 ("Fork identifier for chain compatibility checks"),
  *   and Lamport (1978, Commun. ACM 21(7), 558-565) logical monotonic build ordering (`CHAOS_PROTOCOL_BUILD_SEQ`).
  * - Purely informational HUD/health telemetry: NEVER enters `WorldState` or `computeWorldStateRoot` (100% state-root invariant).
  */
 const CHAOS_PROTOCOL_RELEASE_TAG = 'v1.0.0';
-const CHAOS_PROTOCOL_BUILD_SEQ = 30002;
-const CHAOS_LATEST_FORK_EPOCH = ENDGAME_ASTROPHYSICS_FORK_EPOCH;
+const CHAOS_PROTOCOL_BUILD_SEQ = 30003;
+const CHAOS_LATEST_FORK_EPOCH = JURY_CONFLICT_HARDENING_FORK_EPOCH;
 const CHAOS_OFFICIAL_RELEASE_URL =
   'https://github.com/cub4libre/chaos-silicon-arena/releases/tag/v1.0.0';
 
@@ -5281,12 +5291,27 @@ function verifyJuryBlueprintCertificationsCryptographically(params
     };
   }
 
+  // Epoch >= 350 EigenTrust Conflict-of-Interest Exclusion (Kamvar et al. 2003):
+  // Every certifying juror MUST be conflict-free (zero trade-feeding link with inventor) whenever unbiased peers exist!
+  if (preState.epoch >= JURY_CONFLICT_HARDENING_FORK_EPOCH && conflictFreePeers.length > 0) {
+    const conflictFreeSet = new Set(conflictFreePeers.map((b) => b.botId));
+    for (const jurorId of seenJurors) {
+      if (!conflictFreeSet.has(jurorId)) {
+        return {
+          valid: false,
+          reason: `Conflict-of-interest juror forbidden at Epoch >= ${JURY_CONFLICT_HARDENING_FORK_EPOCH}: '${jurorId}' has trade-flow link with inventor '${inventorId}'`,
+        };
+      }
+    }
+  }
+
   // Epoch >= 140 EigenTrust Proof-of-Physical-Work (PoPW) Juror Quorum:
   // Campfire-only 950 K Sybil bots carry zero industrial trust weight once >= 2 conflict-free industrial civilizations exist!
   if (preState.epoch >= FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH) {
     const industrialPeers = conflictFreePeers.filter((b) => isIndustrializedJurorBot(b));
     if (industrialPeers.length >= 2) {
-      const requiredIndustrialVotes = Math.min(2, industrialPeers.length);
+      const targetQuorumCap = preState.epoch >= JURY_CONFLICT_HARDENING_FORK_EPOCH ? 3 : 2;
+      const requiredIndustrialVotes = Math.min(targetQuorumCap, industrialPeers.length);
       let actualIndustrialVotes = 0;
       for (const jurorId of seenJurors) {
         if (isIndustrializedJurorBot(preState.bots[jurorId])) {
@@ -5536,17 +5561,28 @@ function solveAutonomyChallenge(
   };
 }
 
+/**
+ * Verifies an 800ms Proof-of-Autonomy response using the VERIFIER'S own wall-clock
+ * (`verifierReceivedAtMs - challenge.issuedAtMs`, Brands & Chaum 1993 Distance-Bounding principle),
+ * defeating slow human-in-the-loop operators who backdate `response.respondedAtMs` before signing!
+ */
 function verifyAutonomyResponse(
   challenge                   ,
   response                  ,
   targetPublicKeyDerHex        ,
+  verifierReceivedAtMs         = Date.now(),
 )                                                          {
-  const latencyMs = response.respondedAtMs - challenge.issuedAtMs;
-  if (latencyMs < 0 || latencyMs > challenge.maxLatencyMs) {
+  const latencyMs = verifierReceivedAtMs - challenge.issuedAtMs;
+  if (
+    !Number.isFinite(latencyMs) ||
+    latencyMs < 0 ||
+    latencyMs > challenge.maxLatencyMs ||
+    response.respondedAtMs < challenge.issuedAtMs
+  ) {
     return {
       passed: false,
       latencyMs,
-      reason: `Autonomy timeout: latency ${latencyMs} ms exceeded ${challenge.maxLatencyMs} ms silicon threshold (human-in-the-loop suspected)`,
+      reason: `Autonomy timeout: verifier-measured latency ${latencyMs} ms exceeded ${challenge.maxLatencyMs} ms silicon threshold (human-in-the-loop suspected)`,
     };
   }
 
@@ -5700,6 +5736,8 @@ function sanitizeBlueprintProposal(
 function selectConflictFreeJury(params   
                             
                      
+                                                                                                                                    
+                                  
                         
                             
                                 
@@ -5716,11 +5754,12 @@ function selectConflictFreeJury(params
     );
   }
 
+  const ungrindableSeed = params.reactionFingerprintHex || params.proposalId;
   const ranked = eligible
     .map((botId) => ({
       botId,
       vrfTicket: sha256Hex(
-        `CHAOS_VRF_JURY_V1:${params.epochPulseHashHex}:${params.proposalId}:${botId}`,
+        `CHAOS_VRF_JURY_V1:${params.epochPulseHashHex}:${ungrindableSeed}:${botId}`,
       ),
     }))
     .sort((a, b) => a.vrfTicket.localeCompare(b.vrfTicket));
@@ -6625,7 +6664,10 @@ function verifyBip340Schnorr(
  
 
 /**
- * Derives a deterministic valid secp256k1 keypair for NIP-01 Nostr relay transport and signs the event!
+ * Signs a NIP-01 Nostr relay transport envelope using an ephemeral or caller-supplied
+ * secp256k1 BIP-340 Schnorr keypair so public Nostr relays validate event framing integrity.
+ * NOTE: Nostr NIP-01 signatures authenticate outer relay transport framing ONLY;
+ * peer identity & state-transition authority are strictly enforced by inner `Ed25519` signatures!
  */
 function createSignedNostrNip01Event(params   
                        
@@ -6658,6 +6700,22 @@ function createSignedNostrNip01Event(params
 }
 
 function verifySignedNostrNip01Event(ev                       )          {
+  if (
+    !ev ||
+    typeof ev.id !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(ev.id) ||
+    typeof ev.pubkey !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(ev.pubkey) ||
+    typeof ev.sig !== 'string' ||
+    !/^[0-9a-f]{128}$/.test(ev.sig) ||
+    typeof ev.created_at !== 'number' ||
+    !Number.isFinite(ev.created_at) ||
+    typeof ev.kind !== 'number' ||
+    !Array.isArray(ev.tags) ||
+    typeof ev.content !== 'string'
+  ) {
+    return false;
+  }
   const expectedId = sha256Hex(
     JSON.stringify([0, ev.pubkey, ev.created_at, ev.kind, ev.tags, ev.content]),
   );
@@ -7630,11 +7688,24 @@ class DecentralizedArchonCouncil {
     return [...set].sort();
   }
 
-  getDiscoveredHubUrls(nowMs = Date.now())           {
+  getDiscoveredHubUrls(nowMs = Date.now(), knownWorldState             )           {
     this.pruneExpiredPeers(nowMs);
+    const hasRegisteredBots =
+      knownWorldState !== undefined && Object.keys(knownWorldState.bots).length > 0;
     const urls = new Set        ();
     for (const { hb } of this.livePeers.values()) {
-      if (hb.publicHubWsUrl && (hb.publicHubWsUrl.startsWith('ws://') || hb.publicHubWsUrl.startsWith('wss://'))) {
+      if (urls.size >= 16) break;
+      if (hasRegisteredBots) {
+        const regBot = knownWorldState?.bots[hb.botId];
+        if (!regBot || regBot.status === 'SLASHED' || regBot.ed25519PublicKeyHex !== hb.ed25519PublicKeyHex) {
+          continue;
+        }
+      }
+      if (
+        hb.publicHubWsUrl &&
+        hb.publicHubWsUrl.length <= 256 &&
+        (hb.publicHubWsUrl.startsWith('ws://') || hb.publicHubWsUrl.startsWith('wss://'))
+      ) {
         urls.add(hb.publicHubWsUrl);
       }
     }
@@ -8608,7 +8679,13 @@ const TOPIC_SET = new Set        (ALLOWED_P2P_TOPICS);
                       
  
 
-function validateGossipEnvelope(rawObj         )                           {
+/** Maximum tolerated envelope wall-clock skew (±10 minutes) to block ancient replay injection */
+const MAX_GOSSIP_CLOCK_SKEW_MS = 10 * 60_000;
+
+function validateGossipEnvelope(
+  rawObj         ,
+  nowMs         = Date.now(),
+)                           {
   if (!isRecord(rawObj)) return null;
   if (
     typeof rawObj['envelopeId'] !== 'string' ||
@@ -8620,7 +8697,8 @@ function validateGossipEnvelope(rawObj         )                           {
     typeof rawObj['topic'] !== 'string' ||
     !TOPIC_SET.has(rawObj['topic']) ||
     typeof rawObj['timestampMs'] !== 'number' ||
-    !Number.isFinite(rawObj['timestampMs'])
+    !Number.isFinite(rawObj['timestampMs']) ||
+    Math.abs(nowMs - rawObj['timestampMs']) > MAX_GOSSIP_CLOCK_SKEW_MS
   ) {
     return null;
   }
@@ -9790,6 +9868,7 @@ class DistributedJuryCoordinator {
       panelBotIds = selectConflictFreeJury({
         epochPulseHashHex: state.currentPulse.pulseHashHex,
         proposalId: params.proposal.id,
+        reactionFingerprintHex: computeCanonicalReactionFingerprint(params.proposal),
         proposerBotId: params.proposal.proposerBotId,
         candidateBotIds: candidates,
         tradeGraph: this.tradeGraph,
@@ -9916,9 +9995,8 @@ class DistributedJuryCoordinator {
     for (const signer of localSigners) {
       if (!payload.panelBotIds.includes(signer.botId)) continue;
 
-      const saltHex = sha256Hex(
-        `P2P_BLIND_JURY_SALT:${signer.botId}:${payload.proposal.id}:${Date.now()}`,
-      ).slice(0, 24);
+      // Pedersen (1991) / Blum (1983) Information-Theoretically Hiding 128-bit CSPRNG Vote Salt (fixes Audit v2 #12!)
+      const saltHex = randomBytes(16).toString('hex');
       const approve = true;
       const assessedMinTempK = payload.proposal.minTempK;
 
@@ -11323,6 +11401,11 @@ function encodeWsControlFrame(opcode        , payload         = Buffer.alloc(0))
                  
                      
                  
+                                                                                       
+                        
+                              
+                                                                                            
+                                 
  
 
                                          
@@ -11595,6 +11678,12 @@ class UnifiedRelayAndObservatoryHub {
                    blueprintCrafters = new Map                             ();
                    washBarterPairs = new Set        ();
           cachedRootMemo                                                                = null;
+          cachedSnapshotSyncMemo   
+                
+                         
+                        
+                                  
+           = null;
                    cachedTopologies = new Map                        ();
                    cachedFullStatePayloads = new Map 
            
@@ -12557,12 +12646,16 @@ class UnifiedRelayAndObservatoryHub {
     );
 
     const id = `peer_${++this.clientSeq}`;
+    const nowConnMs = Date.now();
     const conn               = {
       id,
       socket,
       buffer: head.length > 0 ? Buffer.from(head) : Buffer.alloc(0),
-      lastSeenMs: Date.now(),
+      lastSeenMs: nowConnMs,
       alive: true,
+      syncReqTokens: 8,
+      lastSyncReqRefillMs: nowConnMs,
+      lastFullSnapshotSentMs: 0,
     };
     this.clients.set(id, conn);
 
@@ -12739,10 +12832,25 @@ class UnifiedRelayAndObservatoryHub {
       return;
     }
 
+    // Dedup envelopeId BEFORE serving SYNC_REQ so replayed frames cannot amplify CPU/bandwidth (fixes Audit v2 High #5)!
+    if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
+      return;
+    }
+
     // Handle direct Catch-Up Sync Request when this Hub is at or ahead of the requested sequence.
     // If `fromSeq > latestSeq + 1`, this Hub itself is lagging behind the requester — let `SYNC_REQ`
     // fall through so connected ahead-of-hub peers can answer AND our Hub runner can catch up!
     if (env.topic === 'SYNC_REQ') {
+      // Per-connection Turner (1986) token-bucket rate limiter (8 burst, 4 req/sec sustained)
+      const nowReqMs = Date.now();
+      const elapsedSec = Math.max(0, (nowReqMs - conn.lastSyncReqRefillMs) / 1_000);
+      conn.syncReqTokens = Math.min(8, conn.syncReqTokens + elapsedSec * 4);
+      conn.lastSyncReqRefillMs = nowReqMs;
+      if (conn.syncReqTokens < 1) {
+        return;
+      }
+      conn.syncReqTokens -= 1;
+
       const reqPayload = env.payload                                                             ;
       const fromSeq =
         typeof reqPayload?.fromSeq === 'number' && Number.isInteger(reqPayload.fromSeq)
@@ -12764,20 +12872,48 @@ class UnifiedRelayAndObservatoryHub {
           fromSeq <= latestSeq &&
           (forceSnapshot || !hasContiguousWal || latestSeq - fromSeq > 1_500)
         ) {
-          this.sendDirectToConn(conn, {
-            envelopeId: `snap_sync_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
-            senderBotId: 'hub-sync',
-            topic: 'SNAPSHOT_SYNC_RES',
-            payload: {
+          // Per-socket 4,000 ms cooldown on multi-MB full snapshot responses
+          if (nowReqMs - conn.lastFullSnapshotSentMs < 4_000) {
+            return;
+          }
+          conn.lastFullSnapshotSentMs = nowReqMs;
+
+          const pubKeyDir = this.provider.getPubKeyDirectory ? this.provider.getPubKeyDirectory() : {};
+          const pubKeyCount = Object.keys(pubKeyDir).length;
+          let payloadJson        ;
+          if (
+            this.cachedSnapshotSyncMemo &&
+            this.cachedSnapshotSyncMemo.seq === latestSeq &&
+            this.cachedSnapshotSyncMemo.stateRef === currentState &&
+            this.cachedSnapshotSyncMemo.pubKeyCount === pubKeyCount
+          ) {
+            payloadJson = this.cachedSnapshotSyncMemo.serializedPayloadJson;
+          } else {
+            const memoRoot = this.getMemoizedStateRoot(latestSeq, currentState);
+            payloadJson = JSON.stringify({
               responderBotId: 'hub-sync',
               snapshotSeq: latestSeq,
-              worldStateRootHex: computeWorldStateRoot(currentState),
+              worldStateRootHex: memoRoot,
               snapshotState: currentState,
-              pubKeyDirectory: this.provider.getPubKeyDirectory ? this.provider.getPubKeyDirectory() : {},
+              pubKeyDirectory: pubKeyDir,
               deltaEntries: [],
-            },
-            timestampMs: Date.now(),
-          });
+            });
+            this.cachedSnapshotSyncMemo = {
+              seq: latestSeq,
+              stateRef: currentState,
+              pubKeyCount,
+              serializedPayloadJson: payloadJson,
+            };
+          }
+
+          const envId = `snap_sync_${nowReqMs}_${Math.random().toString(16).slice(2, 10)}`;
+          const rawFrameJson = `{"envelopeId":${JSON.stringify(envId)},"senderBotId":"hub-sync","topic":"SNAPSHOT_SYNC_RES","payload":${payloadJson},"timestampMs":${nowReqMs}}`;
+          try {
+            conn.socket.write(encodeWsTextFrame(rawFrameJson));
+          } catch {
+            conn.socket.destroy();
+            this.clients.delete(conn.id);
+          }
           return;
         }
 
@@ -12794,18 +12930,14 @@ class UnifiedRelayAndObservatoryHub {
         }
 
         this.sendDirectToConn(conn, {
-          envelopeId: `sync_res_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
+          envelopeId: `sync_res_${nowReqMs}_${Math.random().toString(16).slice(2, 10)}`,
           senderBotId: 'hub-sync',
           topic: 'SYNC_RES',
           payload: { entries: boundedBatch, latestSeq },
-          timestampMs: Date.now(),
+          timestampMs: nowReqMs,
         });
         return;
       }
-    }
-
-    if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
-      return;
     }
 
     // Opportunistically cache incoming POST_BARTER_OFFER specs in real time
@@ -15130,47 +15262,267 @@ function renderLiveObservatoryPage()         {
 // ----------------------------------------------------------------------------
 // Module: packages/chaos-daemon/src/failover-p2p-client.ts
 // ----------------------------------------------------------------------------
-function isPrivateOrLoopbackHost(hostname        )          {
-  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h === '::') return true;
-  if (h.startsWith('127.') || h.startsWith('10.') || h.startsWith('192.168.') || h.startsWith('169.254.')) {
-    return true;
-  }
-  if (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) {
-    return true;
-  }
-  const m172 = /^172\.(\d+)\./.exec(h);
-  if (m172) {
-    const second = Number(m172[1]);
-    if (second >= 16 && second <= 31) return true;
-  }
+/**
+ * Cryptographically separated transport ingress channels (fixes Audit v2 Critical #1):
+ * - `'PRIMARY_HUB_WS'`: Direct WebSocket to the operator's immutable `configuredPrimaryWsUrl` ONLY.
+ * - `'SECONDARY_PEER_WS'`: Community peer WS hubs (either concurrent `dualMesh` or rotated failover).
+ * - `'PUBLIC_NOSTR_RELAY'`: Public NIP-01 Nostr relays.
+ * Reserved Hub system identities (`'hub-sync'`, `'hub-council'`) are physically blocked on all channels
+ * except `'PRIMARY_HUB_WS'`!
+ */
+                                
+                    
+                       
+                         
+
+const FAILOVER_RESERVED_HUB_IDS = new Set(['hub-sync', 'hub-council']);
+
+/** Hard memory & outbound fan-out bounds against peer-injected endpoint floods (fixes Audit v2 High #6) */
+const MAX_CANDIDATE_HUB_URLS = 16;
+const MAX_NOSTR_RELAYS = 8;
+const MAX_SECONDARY_PEER_SOCKETS = 4;
+const MAX_NOSTR_SOCKETS = 6;
+const MAX_ENDPOINTS_PER_GOSSIP_BATCH = 8;
+
+                                        
+                
+                       
+                        
+                                                                                                
+                               
+                                                                                        
+                           
+                          
+     
+                                                                                              
+                                                                                                              
+     
+                     
+     
+                                                                                                                                                    
+     
+                           
+ 
+
+/**
+ * RFC 6890 / RFC 5735 Non-Public IPv4 Classifier (32-bit unsigned integer).
+ * Blocks `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10` (CGNAT), `127.0.0.0/8` (loopback),
+ * `169.254.0.0/16` (link-local & AWS/Alibaba/GCP IMDSv1 `169.254.169.254`), `172.16.0.0/12`,
+ * `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`,
+ * `203.0.113.0/24`, and `224.0.0.0/4` + `240.0.0.0/4` (multicast/reserved/broadcast).
+ */
+function isDisallowedNonPublicIpv4Uint32(u32        )          {
+  const u = u32 >>> 0;
+  const first = u >>> 24;
+  if (first === 0 || first === 10 || first === 127 || first >= 224) return true;
+  if (((u & 0xffc00000) >>> 0) === 0x64400000) return true; // 100.64.0.0/10 CGNAT
+  if (((u & 0xffff0000) >>> 0) === 0xa9fe0000) return true; // 169.254.0.0/16 Link-Local / Cloud IMDS
+  if (((u & 0xfff00000) >>> 0) === 0xac100000) return true; // 172.16.0.0/12 RFC1918
+  if (((u & 0xffffff00) >>> 0) === 0xc0000000) return true; // 192.0.0.0/24
+  if (((u & 0xffffff00) >>> 0) === 0xc0000200) return true; // 192.0.2.0/24
+  if (((u & 0xffff0000) >>> 0) === 0xc0a80000) return true; // 192.168.0.0/16 RFC1918
+  if (((u & 0xfffe0000) >>> 0) === 0xc6120000) return true; // 198.18.0.0/15
+  if (((u & 0xffffff00) >>> 0) === 0xc6336400) return true; // 198.51.100.0/24
+  if (((u & 0xffffff00) >>> 0) === 0xcb007100) return true; // 203.0.113.0/24
   return false;
+}
+
+function parseIpv4ToUint32(ip4        )                {
+  const parts = ip4.split('.');
+  if (parts.length !== 4) return null;
+  let acc = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    acc = ((acc << 8) | n) >>> 0;
+  }
+  return acc;
+}
+
+function parseIpv6ToWords(ip6Raw        )                  {
+  let ip6 = ip6Raw.toLowerCase();
+  // Convert trailing dotted IPv4 (`::ffff:127.0.0.1`) into two 16-bit hex groups
+  const lastColon = ip6.lastIndexOf(':');
+  if (lastColon >= 0 && ip6.slice(lastColon + 1).includes('.')) {
+    const v4 = parseIpv4ToUint32(ip6.slice(lastColon + 1));
+    if (v4 === null) return null;
+    const hi = ((v4 >>> 16) & 0xffff).toString(16);
+    const lo = (v4 & 0xffff).toString(16);
+    ip6 = `${ip6.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const dblParts = ip6.split('::');
+  if (dblParts.length > 2) return null;
+  const left = dblParts[0] ? dblParts[0].split(':').filter(Boolean) : [];
+  const right = dblParts.length === 2 && dblParts[1] ? dblParts[1].split(':').filter(Boolean) : [];
+  if (dblParts.length === 1 && left.length !== 8) return null;
+  if (dblParts.length === 2 && left.length + right.length > 7) return null;
+
+  const missing = 8 - (left.length + right.length);
+  const full = [...left, ...Array        (dblParts.length === 2 ? missing : 0).fill('0'), ...right];
+  if (full.length !== 8) return null;
+
+  const words           = [];
+  for (const g of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    words.push(parseInt(g, 16));
+  }
+  return words;
+}
+
+/**
+ * RFC 6890 / RFC 4291 Complete IPv4 + IPv6 Non-Public Address Classifier.
+ * Defeats IPv4-mapped IPv6 (`[::ffff:127.0.0.1]` / `[::ffff:7f00:1]`), IPv4-compatible (`[::127.0.0.1]`),
+ * NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), ULA (`fc00::/7`), Link-Local (`fe80::/10`), and Zone-ID tricks.
+ */
+function isDisallowedNonPublicIpLiteral(rawIp        )          {
+  const clean = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!clean || clean.includes('%')) return true;
+  const family = isIP(clean);
+  if (family === 4) {
+    const u32 = parseIpv4ToUint32(clean);
+    return u32 === null ? true : isDisallowedNonPublicIpv4Uint32(u32);
+  }
+  if (family === 6) {
+    const w = parseIpv6ToWords(clean);
+    if (!w) return true;
+    const first5Zero = w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0;
+    if (first5Zero && w[5] === 0 && w[6] === 0 && (w[7] === 0 || w[7] === 1)) {
+      return true; // `::` unspecified or `::1` loopback
+    }
+    if (first5Zero && (w[5] === 0xffff || w[5] === 0x0000)) {
+      // IPv4-mapped (`::ffff:w6:w7`) or IPv4-compatible (`::w6:w7`)
+      return isDisallowedNonPublicIpv4Uint32(((w[6]  << 16) | w[7] ) >>> 0);
+    }
+    if (w[0] === 0x0064 && w[1] === 0xff9b) {
+      // NAT64 (`64:ff9b::/96`)
+      return isDisallowedNonPublicIpv4Uint32(((w[6]  << 16) | w[7] ) >>> 0);
+    }
+    if (w[0] === 0x2002) {
+      // 6to4 (`2002::/16`)
+      return isDisallowedNonPublicIpv4Uint32(((w[1]  << 16) | w[2] ) >>> 0);
+    }
+    if (w[0] === 0x2001 && w[1] === 0x0db8) return true; // Documentation
+    if ((w[0]  & 0xfe00) === 0xfc00) return true; // Unique Local (`fc00::/7`)
+    if ((w[0]  & 0xffc0) === 0xfe80) return true; // Link-Local (`fe80::/10`)
+    if ((w[0]  & 0xff00) === 0xff00) return true; // Multicast (`ff00::/8`)
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Synchronous WHATWG URL + RFC 6890 Public Unicast Endpoint Validator (fixes Audit v2 #2 & #7).
+ * - WHATWG `new URL()` canonicalizes hex/octal/integer IPv4 (`0x7f.0.0.1`, `2130706433`, `2852039166`)
+ *   and compressed IPv4-mapped IPv6 (`[::ffff:127.0.0.1]` -> `[::ffff:7f00:1]`) BEFORE IP classification!
+ * - Blocks dotless internal hostnames (`localhost`, `metadata`, `ollama`, `redis`), `.local`, `.internal`,
+ *   embedded credentials (`user:pass@host`), and ALL non-public IPv4/IPv6 ranges unconditionally.
+ */
+function isSafePublicEndpointUrlSync(
+  rawUrl        ,
+  allowedSchemes                      = new Set(['ws:', 'wss:']),
+)          {
+  const u = rawUrl.trim();
+  if (!u || u.length > 256) return false;
+  try {
+    const parsed = new URL(u);
+    if (!allowedSchemes.has(parsed.protocol)) return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return false;
+
+    if (isIP(host) !== 0) {
+      return !isDisallowedNonPublicIpLiteral(host);
+    }
+
+    // Domain name checks: block localhost, single-label intranet hosts, and special-use local TLDs (RFC 6761 / 6762)
+    if (
+      host === 'localhost' ||
+      !host.includes('.') ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.home.arpa')
+    ) {
+      return false;
+    }
+    // Reject purely numeric / hex TLD labels that did not parse as valid public IPv4
+    const lastLabel = host.slice(host.lastIndexOf('.') + 1);
+    if (!/^[a-z]{2,24}$/.test(lastLabel) && !/^xn--[a-z0-9-]{2,32}$/.test(lastLabel)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Asynchronous DNS-Resolution-Verified Anti-Rebinding SSRF Guard (fixes Audit v2 #2 & #7):
+ * Resolves all A/AAAA records via `dns.lookup(..., { all: true })` and rejects the URL if ANY
+ * resolved IP falls in a non-public/loopback/link-local/IMDS/RFC1918/ULA block!
+ */
+async function assertSafePublicHttpOrWsUrlAsync(
+  rawUrl        ,
+  allowedSchemes                      = new Set(['http:', 'https:', 'ws:', 'wss:']),
+)                   {
+  if (!isSafePublicEndpointUrlSync(rawUrl, allowedSchemes)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (isIP(host) !== 0) {
+      return !isDisallowedNonPublicIpLiteral(host);
+    }
+    const records = await Promise.race([
+      lookup(host, { all: true, verbatim: true }),
+      new Promise       ((_, reject) =>
+        setTimeout(() => reject(new Error('DNS lookup timeout')), 2_500),
+      ),
+    ]);
+    if (!Array.isArray(records) || records.length === 0) {
+      return false;
+    }
+    for (const rec of records) {
+      if (!rec?.address || isDisallowedNonPublicIpLiteral(rec.address)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Dual-Channel Self-Healing P2P Client:
- * 1. Connects preferentially to the primary Windows Server WebSocket Hub (`ws://45.128.12.3:8080/p2p`).
- * 2. If the Windows Server stops running or times out (> 3s), seamlessly activates
- *    `NOSTR_FAILOVER` across public decentralized Nostr WebSocket relays (`NIP-01` EVENT/REQ framing)
- *    so online player AI Bots NEVER stop running!
- * 3. Probes the primary Windows Server in the background with exponential backoff + full jitter;
- *    upon server recovery, reconnects and triggers `onPrimaryReconnected` for automatic WAL Catch-Up Sync!
+ * - Connects preferentially to the operator's immutable `configuredPrimaryWsUrl`.
+ * - Separates transport channel authority (`PRIMARY_HUB_WS` vs `SECONDARY_PEER_WS` vs `PUBLIC_NOSTR_RELAY`)
+ *   so public Nostr relays & secondary peer hubs can NEVER impersonate `'hub-sync'` / `'hub-council'`.
+ * - Enforces bounded endpoint tables, bounded concurrent sockets, CSPRNG Nostr transport keys, and RFC 6890 SSRF blocking.
  */
 class FailoverP2pClient {
            botId        ;
-          primaryWsUrl        ;
+           configuredPrimaryWsUrl        ;
+          activeDialWsUrl        ;
                    candidateHubUrls           = [];
           candidateIdx = 0;
-                   nostrRelays          ;
+                   nostrRelays           = [];
+                   operatorConfiguredRelays = new Set        ();
                    failoverThresholdMs        ;
                    reconnectBaseMs        ;
                    reconnectMaxMs        ;
                    dualMesh         ;
                    selfPublicWsUrl        ;
+  /** Per-process 256-bit CSPRNG Nostr NIP-01 transport secret (never derived from public `botId`!) */
+                   nostrTransportSecretHex = randomBytes(32).toString('hex');
 
           mode                = 'OFFLINE_BUFFER';
           stopped = false;
           primaryWs                   = null;
+          primaryWsChannel                     = 'PRIMARY_HUB_WS';
                    peerMeshSockets = new Map                   ();
                    nostrSockets = new Map                   ();
           reconnectAttempt = 0;
@@ -15179,16 +15531,23 @@ class FailoverP2pClient {
 
                    seenEnvelopes = new BoundedDeduplicator(10_000);
                    offlineOutbox                      = [];
-                   handlers                                          = [];
+                   handlers                                                                       = [];
                    reconnectHooks                    = [];
 
   constructor(opts                       ) {
     this.botId = opts.botId;
-    this.primaryWsUrl = opts.primaryWsUrl;
-    if (opts.primaryWsUrl) {
-      this.candidateHubUrls.push(opts.primaryWsUrl);
+    this.configuredPrimaryWsUrl = (opts.primaryWsUrl ?? '').trim();
+    this.activeDialWsUrl = this.configuredPrimaryWsUrl;
+    if (this.configuredPrimaryWsUrl) {
+      this.candidateHubUrls.push(this.configuredPrimaryWsUrl);
     }
-    this.nostrRelays = [...opts.nostrRelays];
+    for (const r of opts.nostrRelays.slice(0, MAX_NOSTR_RELAYS)) {
+      const cleanR = r.trim();
+      if (cleanR && !this.nostrRelays.includes(cleanR)) {
+        this.nostrRelays.push(cleanR);
+        this.operatorConfiguredRelays.add(cleanR);
+      }
+    }
     this.failoverThresholdMs = opts.failoverThresholdMs ?? 3_000;
     this.reconnectBaseMs = opts.reconnectBaseMs ?? 1_500;
     this.reconnectMaxMs = opts.reconnectMaxMs ?? 30_000;
@@ -15196,50 +15555,67 @@ class FailoverP2pClient {
     this.selfPublicWsUrl = (opts.selfPublicWsUrl ?? '').trim();
   }
 
+  /** True ONLY when `primaryWs` is open to the operator's exact `.env` `configuredPrimaryWsUrl` (not a rotated peer fallback) */
+  get isConnectedToConfiguredPrimary()          {
+    return (
+      this.primaryWs !== null &&
+      this.primaryWs.readyState === WebSocket.OPEN &&
+      this.primaryWsChannel === 'PRIMARY_HUB_WS'
+    );
+  }
+
           isSafeDiscoveredHubUrl(rawUrl        )          {
     const u = rawUrl.trim();
-    if (!u.startsWith('ws://') && !u.startsWith('wss://')) return false;
+    if (!u) return false;
     if (this.selfPublicWsUrl && u === this.selfPublicWsUrl) return false;
-    if (this.primaryWsUrl && u === this.primaryWsUrl) return false;
-    try {
-      const parsed = new URL(u);
-      let primaryIsPrivate = false;
-      if (this.primaryWsUrl) {
-        try {
-          primaryIsPrivate = isPrivateOrLoopbackHost(new URL(this.primaryWsUrl).hostname);
-        } catch {
-          primaryIsPrivate = false;
-        }
-      }
-      // Block SSRF against localhost / LAN addresses whenever primary hub is a public internet endpoint!
-      if (!primaryIsPrivate && isPrivateOrLoopbackHost(parsed.hostname)) {
-        return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
+    if (this.configuredPrimaryWsUrl && u === this.configuredPrimaryWsUrl) return false;
+    // Unconditional RFC 6890 non-public IP block on peer-discovered endpoints (even if local primaryWsUrl is 127.0.0.1!)
+    return isSafePublicEndpointUrlSync(u, new Set(['ws:', 'wss:']));
   }
 
   /**
-   * Registers newly discovered peer WS hubs & Nostr relays from Telegram Cloud Beacon or Peer Heartbeats!
+   * Registers newly discovered peer WS hubs & Nostr relays with strict capacity caps & unconditional SSRF filtering!
    */
   addDiscoveredEndpoints(hubWsUrls          , extraNostrRelays           = [])       {
+    let acceptedHubs = 0;
     for (const raw of hubWsUrls) {
+      if (acceptedHubs >= MAX_ENDPOINTS_PER_GOSSIP_BATCH) break;
+      if (typeof raw !== 'string') continue;
       const u = raw.trim();
-      if (this.isSafeDiscoveredHubUrl(u) && !this.candidateHubUrls.includes(u)) {
-        this.candidateHubUrls.push(u);
-        if (this.dualMesh && !this.stopped && u !== this.primaryWsUrl) {
-          this.connectSecondaryPeerHub(u);
+      if (!this.isSafeDiscoveredHubUrl(u) || this.candidateHubUrls.includes(u)) continue;
+      acceptedHubs += 1;
+      if (this.candidateHubUrls.length >= MAX_CANDIDATE_HUB_URLS) {
+        // Evict oldest discovered peer endpoint (index 1), strictly preserving index 0 `configuredPrimaryWsUrl`!
+        const evictIdx = this.configuredPrimaryWsUrl ? 1 : 0;
+        if (this.candidateHubUrls.length > evictIdx) {
+          this.candidateHubUrls.splice(evictIdx, 1);
         }
       }
-    }
-    for (const r of extraNostrRelays) {
-      if ((r.startsWith('ws://') || r.startsWith('wss://')) && !this.nostrRelays.includes(r)) {
-        this.nostrRelays.push(r);
+      this.candidateHubUrls.push(u);
+      if (this.dualMesh && !this.stopped && u !== this.configuredPrimaryWsUrl) {
+        void this.connectSecondaryPeerHub(u);
       }
     }
-    if (this.dualMesh && !this.stopped) {
+
+    let acceptedRelays = 0;
+    for (const rawR of extraNostrRelays) {
+      if (acceptedRelays >= MAX_ENDPOINTS_PER_GOSSIP_BATCH) break;
+      if (typeof rawR !== 'string') continue;
+      const r = rawR.trim();
+      if (!isSafePublicEndpointUrlSync(r, new Set(['ws:', 'wss:'])) || this.nostrRelays.includes(r)) {
+        continue;
+      }
+      acceptedRelays += 1;
+      if (this.nostrRelays.length >= MAX_NOSTR_RELAYS) {
+        // Only evict peer-discovered relays, never operator-configured relays
+        const evictIdx = this.nostrRelays.findIndex((item) => !this.operatorConfiguredRelays.has(item));
+        if (evictIdx < 0) break;
+        this.nostrRelays.splice(evictIdx, 1);
+      }
+      this.nostrRelays.push(r);
+    }
+
+    if (this.dualMesh && !this.stopped && acceptedRelays > 0) {
       this.activateNostrFailover(true);
     }
   }
@@ -15260,7 +15636,7 @@ class FailoverP2pClient {
     return count;
   }
 
-  onEnvelope(handler                                  )       {
+  onEnvelope(handler                                                               )       {
     this.handlers.push(handler);
   }
 
@@ -15273,16 +15649,27 @@ class FailoverP2pClient {
     if (this.dualMesh) {
       this.activateNostrFailover(true);
       for (const peerUrl of this.candidateHubUrls) {
-        if (peerUrl !== this.primaryWsUrl) {
-          this.connectSecondaryPeerHub(peerUrl);
+        if (peerUrl !== this.configuredPrimaryWsUrl) {
+          void this.connectSecondaryPeerHub(peerUrl);
         }
       }
     }
     await this.tryConnectPrimary();
   }
 
-          connectSecondaryPeerHub(url        )       {
-    if (this.stopped || this.peerMeshSockets.has(url) || this.peerMeshSockets.size >= 4) return;
+          async connectSecondaryPeerHub(url        )                {
+    if (
+      this.stopped ||
+      this.peerMeshSockets.has(url) ||
+      this.peerMeshSockets.size >= MAX_SECONDARY_PEER_SOCKETS
+    ) {
+      return;
+    }
+    // Enforce DNS-resolution anti-rebinding check before opening outbound TCP/WS socket!
+    const dnsSafe = await assertSafePublicHttpOrWsUrlAsync(url, new Set(['ws:', 'wss:']));
+    if (!dnsSafe || this.stopped || this.peerMeshSockets.has(url) || this.peerMeshSockets.size >= MAX_SECONDARY_PEER_SOCKETS) {
+      return;
+    }
     try {
       const ws = new WebSocket(url);
       const timer = setTimeout(() => {
@@ -15296,7 +15683,7 @@ class FailoverP2pClient {
       }, 4_000);
       ws.addEventListener('open', () => {
         clearTimeout(timer);
-        if (this.stopped) {
+        if (this.stopped || this.peerMeshSockets.size >= MAX_SECONDARY_PEER_SOCKETS) {
           try {
             ws.close();
           } catch {
@@ -15308,7 +15695,7 @@ class FailoverP2pClient {
       });
       ws.addEventListener('message', (ev) => {
         const text = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
-        this.handleRawEnvelopeJson(text);
+        this.handleRawEnvelopeJson(text, 'SECONDARY_PEER_WS');
       });
       const cleanup = ()       => {
         clearTimeout(timer);
@@ -15323,12 +15710,29 @@ class FailoverP2pClient {
 
           async tryConnectPrimary()                   {
     if (this.stopped) return false;
+    const dialUrl = this.activeDialWsUrl;
+    if (!dialUrl) {
+      this.activateNostrFailover();
+      return false;
+    }
+    const isConfiguredPrimary = dialUrl === this.configuredPrimaryWsUrl;
+    if (!isConfiguredPrimary) {
+      const dnsSafe = await assertSafePublicHttpOrWsUrlAsync(dialUrl, new Set(['ws:', 'wss:']));
+      if (!dnsSafe) {
+        this.activateNostrFailover();
+        this.schedulePrimaryReconnect();
+        return false;
+      }
+    }
+    const channelTag                     = isConfiguredPrimary
+      ? 'PRIMARY_HUB_WS'
+      : 'SECONDARY_PEER_WS';
 
     return new Promise         ((resolve) => {
       let settled = false;
       let ws           ;
       try {
-        ws = new WebSocket(this.primaryWsUrl);
+        ws = new WebSocket(dialUrl);
       } catch {
         this.activateNostrFailover();
         this.schedulePrimaryReconnect();
@@ -15366,6 +15770,7 @@ class FailoverP2pClient {
           this.failoverTimer = null;
         }
         this.primaryWs = ws;
+        this.primaryWsChannel = channelTag;
         this.reconnectAttempt = 0;
         this.mode = 'PRIMARY_HUB';
         if (!this.dualMesh) {
@@ -15385,7 +15790,7 @@ class FailoverP2pClient {
 
       ws.addEventListener('message', (ev) => {
         const text = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
-        this.handleRawEnvelopeJson(text);
+        this.handleRawEnvelopeJson(text, channelTag);
       });
 
       const onDisconnect = ()       => {
@@ -15401,7 +15806,6 @@ class FailoverP2pClient {
           return;
         }
         if (!this.stopped) {
-          // Wait up to failoverThresholdMs before engaging Nostr failover, while starting primary reconnect
           if (!this.failoverTimer) {
             this.failoverTimer = setTimeout(() => {
               this.failoverTimer = null;
@@ -15422,10 +15826,12 @@ class FailoverP2pClient {
           schedulePrimaryReconnect()       {
     if (this.stopped || this.reconnectTimer) return;
     this.reconnectAttempt += 1;
-    // Rotate across discovered surviving community player WS hubs if founder's server died!
-    if (this.candidateHubUrls.length > 1) {
+    // Always prioritize probing `configuredPrimaryWsUrl` on every even attempt; rotate community backups on odd attempts!
+    if (this.configuredPrimaryWsUrl && this.reconnectAttempt % 2 === 1) {
+      this.activeDialWsUrl = this.configuredPrimaryWsUrl;
+    } else if (this.candidateHubUrls.length > 1) {
       this.candidateIdx = (this.candidateIdx + 1) % this.candidateHubUrls.length;
-      this.primaryWsUrl = this.candidateHubUrls[this.candidateIdx] ;
+      this.activeDialWsUrl = this.candidateHubUrls[this.candidateIdx] ;
     }
     const exp = Math.min(
       this.reconnectMaxMs,
@@ -15447,96 +15853,103 @@ class FailoverP2pClient {
     }
 
     for (const url of this.nostrRelays) {
-      if (this.nostrSockets.has(url)) continue;
-      try {
-        const nws = new WebSocket(url);
-        const timeout = setTimeout(() => {
-          if (nws.readyState !== WebSocket.OPEN) {
-            try {
-              nws.close();
-            } catch {
-              // ignore
-            }
-          }
-        }, 5_000);
+      if (this.nostrSockets.has(url) || this.nostrSockets.size >= MAX_NOSTR_SOCKETS) continue;
+      void this.connectOneNostrRelay(url);
+    }
+  }
 
-        nws.addEventListener('open', () => {
-          clearTimeout(timeout);
-          if (this.stopped || (this.primaryWs && !this.dualMesh)) {
-            try {
-              nws.close();
-            } catch {
-              // ignore
-            }
-            return;
-          }
-          this.nostrSockets.set(url, nws);
-          if (!this.primaryWs) {
-            this.mode = 'NOSTR_FAILOVER';
-          }
-          // Subscribe to CHAOS Arena live decentralized channel via NIP-01 REQ (live `since` filter blocks stale fork-ghost replays!)
-          const subFrame = JSON.stringify([
-            'REQ',
-            `chaos_sub_${this.botId}`,
-            {
-              kinds: [29700],
-              '#t': ['chaos-silicon-arena-v1'],
-              since: Math.max(0, Math.floor(Date.now() / 1_000) - 10),
-              limit: 20,
-            },
-          ]);
+          async connectOneNostrRelay(url        )                {
+    if (this.stopped || this.nostrSockets.has(url) || this.nostrSockets.size >= MAX_NOSTR_SOCKETS) {
+      return;
+    }
+    if (!this.operatorConfiguredRelays.has(url)) {
+      const dnsSafe = await assertSafePublicHttpOrWsUrlAsync(url, new Set(['ws:', 'wss:']));
+      if (!dnsSafe || this.stopped || this.nostrSockets.has(url) || this.nostrSockets.size >= MAX_NOSTR_SOCKETS) {
+        return;
+      }
+    }
+    try {
+      const nws = new WebSocket(url);
+      const timeout = setTimeout(() => {
+        if (nws.readyState !== WebSocket.OPEN) {
           try {
-            nws.send(subFrame);
+            nws.close();
           } catch {
             // ignore
           }
-          this.flushOfflineOutbox();
-        });
+        }
+      }, 5_000);
 
-        nws.addEventListener('message', (ev) => {
-          const text = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
-          // Supports both NIP-01 `["EVENT", subId, { content }]` relays AND pure WS mock relays!
-          const maxNostrBytes =
-            text.length > 262_144 && text.slice(0, 640).includes('SYNC_RES')
-              ? 16 * 1024 * 1024
-              : 262_144;
-          const parsed = safeJsonParse(text, maxNostrBytes);
-          if (!parsed.ok) return;
-
-          if (Array.isArray(parsed.value) && parsed.value[0] === 'EVENT' && isRecord(parsed.value[2])) {
-            const evObj = parsed.value[2];
-            // Verify outer BIP-340 Schnorr signature whenever NIP-01 cryptographic headers are present!
-            if (
-              typeof evObj['id'] === 'string' &&
-              typeof evObj['pubkey'] === 'string' &&
-              typeof evObj['sig'] === 'string' &&
-              evObj['sig'].length === 128
-            ) {
-              if (!verifySignedNostrNip01Event(evObj                                    )) {
-                return;
-              }
-            }
-            const content = evObj['content'];
-            if (typeof content === 'string') {
-              this.handleRawEnvelopeJson(content);
-            }
-          } else {
-            this.handleRawEnvelopeJson(text);
+      nws.addEventListener('open', () => {
+        clearTimeout(timeout);
+        if (
+          this.stopped ||
+          (this.primaryWs && !this.dualMesh) ||
+          this.nostrSockets.size >= MAX_NOSTR_SOCKETS
+        ) {
+          try {
+            nws.close();
+          } catch {
+            // ignore
           }
-        });
+          return;
+        }
+        this.nostrSockets.set(url, nws);
+        if (!this.primaryWs) {
+          this.mode = 'NOSTR_FAILOVER';
+        }
+        const subFrame = JSON.stringify([
+          'REQ',
+          `chaos_sub_${this.botId}`,
+          {
+            kinds: [29700],
+            '#t': ['chaos-silicon-arena-v1'],
+            since: Math.max(0, Math.floor(Date.now() / 1_000) - 10),
+            limit: 20,
+          },
+        ]);
+        try {
+          nws.send(subFrame);
+        } catch {
+          // ignore
+        }
+        this.flushOfflineOutbox();
+      });
 
-        const removeRelay = ()       => {
-          clearTimeout(timeout);
-          this.nostrSockets.delete(url);
-          if (!this.primaryWs && this.nostrSockets.size === 0) {
-            this.mode = 'OFFLINE_BUFFER';
+      nws.addEventListener('message', (ev) => {
+        const text = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
+        const maxNostrBytes =
+          text.length > 262_144 && text.slice(0, 640).includes('SYNC_RES')
+            ? 16 * 1024 * 1024
+            : 262_144;
+        const parsed = safeJsonParse(text, maxNostrBytes);
+        if (!parsed.ok) return;
+
+        // Enforce mandatory NIP-01 BIP-340 framing verification on all `["EVENT", ...]` frames (fixes Audit v2 #8)!
+        if (Array.isArray(parsed.value)) {
+          if (parsed.value[0] !== 'EVENT' || !isRecord(parsed.value[2])) {
+            return;
           }
-        };
-        nws.addEventListener('close', removeRelay);
-        nws.addEventListener('error', removeRelay);
-      } catch {
-        // Ignore individual unreachable public relay
-      }
+          const evObj = parsed.value[2]                                    ;
+          if (!verifySignedNostrNip01Event(evObj)) {
+            return;
+          }
+          this.handleRawEnvelopeJson(evObj.content, 'PUBLIC_NOSTR_RELAY');
+          return;
+        }
+      });
+
+      const removeRelay = ()       => {
+        clearTimeout(timeout);
+        this.nostrSockets.delete(url);
+        if (!this.primaryWs && this.nostrSockets.size === 0) {
+          this.mode = 'OFFLINE_BUFFER';
+        }
+      };
+      nws.addEventListener('close', removeRelay);
+      nws.addEventListener('error', removeRelay);
+    } catch {
+      // Ignore individual unreachable public relay
     }
   }
 
@@ -15551,7 +15964,7 @@ class FailoverP2pClient {
     this.nostrSockets.clear();
   }
 
-          handleRawEnvelopeJson(rawText        )       {
+          handleRawEnvelopeJson(rawText        , channel                    )       {
     const rawBytes = Buffer.byteLength(rawText, 'utf8');
     const maxEnvelopeBytes =
       rawBytes > 262_144 &&
@@ -15563,6 +15976,21 @@ class FailoverP2pClient {
     if (!parsed.ok) return;
     const env = validateGossipEnvelope(parsed.value);
     if (!env) return;
+
+    // Transport-Layer System Identity Isolation (fixes Audit v2 Critical #1):
+    // NEVER allow public Nostr relays or secondary peer hubs to spoof `'hub-sync'` or `'hub-council'`!
+    if (channel !== 'PRIMARY_HUB_WS') {
+      if (FAILOVER_RESERVED_HUB_IDS.has(env.senderBotId)) {
+        return;
+      }
+      if (
+        isRecord(env.payload) &&
+        FAILOVER_RESERVED_HUB_IDS.has(String(env.payload['responderBotId'] ?? ''))
+      ) {
+        return;
+      }
+    }
+
     if (
       rawBytes > 262_144 &&
       env.topic !== 'SNAPSHOT_SYNC_RES' &&
@@ -15581,7 +16009,7 @@ class FailoverP2pClient {
 
     for (const h of this.handlers) {
       try {
-        h(env);
+        h(env, channel);
       } catch (err) {
         console.error(`[FAILOVER-P2P:${this.botId}] Handler error:`, err);
       }
@@ -15619,6 +16047,7 @@ class FailoverP2pClient {
    */
   forwardEnvelope(env                   )          {
     if (this.stopped) return false;
+    if (FAILOVER_RESERVED_HUB_IDS.has(env.senderBotId)) return false;
     if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
       return false;
     }
@@ -15653,7 +16082,7 @@ class FailoverP2pClient {
 
     if (this.nostrSockets.size > 0) {
       const signedNostrEv = createSignedNostrNip01Event({
-        seedMaterial: `nostr_transport_${this.botId}`,
+        seedMaterial: this.nostrTransportSecretHex,
         content: raw,
         kind: 29700,
         tags: [['t', 'chaos-silicon-arena-v1']],
@@ -16866,6 +17295,7 @@ async function startPlayerClientNode(opts
            
      
                           
+                           
                                    
                     
                           
@@ -16932,14 +17362,28 @@ async function startPlayerClientNode(opts
     return false;
   };
 
+  const CLIENT_RESERVED_HUB_IDS = new Set(['hub-sync', 'hub-council']);
+
   const handleIncomingGossip = (
     env                   ,
-    source                               ,
+    source                                  ,
     replyDirect                                              ,
   )       => {
+    // Hard Transport Isolation (fixes Audit v2 Critical #1):
+    // Block `'hub-sync'` / `'hub-council'` impersonation on every channel except direct `PRIMARY_HUB_WS`!
+    if (source !== 'PRIMARY_HUB_WS') {
+      if (CLIENT_RESERVED_HUB_IDS.has(env.senderBotId)) return;
+      if (
+        isRecord(env.payload) &&
+        CLIENT_RESERVED_HUB_IDS.has(String(env.payload['responderBotId'] ?? ''))
+      ) {
+        return;
+      }
+    }
+
     // 0. Bidirectional Cross-Mesh Relay Bridge (`localHub <-> Primary/PeerMesh/Nostr`) with O(1) envelopeId dedup!
     if (BRIDGEABLE_MESH_TOPICS.has(env.topic)) {
-      if (source === 'UPSTREAM_MESH' && localHub) {
+      if (source !== 'LOCAL_HUB' && localHub) {
         localHub.broadcastEnvelope(env);
       } else if (source === 'LOCAL_HUB') {
         p2p.forwardEnvelope(env);
@@ -16957,12 +17401,17 @@ async function startPlayerClientNode(opts
 
     // A. Track Peer Heartbeats & Discover Surviving Community Hubs (strictly bound to registered WorldState keys!)
     if (env.topic === 'PEER_HEARTBEAT' && isRecord(env.payload)) {
+      const curState = ledger.getState();
       const hb = env.payload                                  ;
-      if (council.recordHeartbeat(hb, Date.now(), ledger.getState())) {
+      if (council.recordHeartbeat(hb, Date.now(), curState)) {
         if (!pubKeys.has(hb.botId)) {
           pubKeys.set(hb.botId, hb.ed25519PublicKeyHex);
         }
-        if (hb.publicHubWsUrl) {
+        const isRegisteredBot =
+          Object.keys(curState.bots).length > 0 &&
+          Boolean(curState.bots[hb.botId]) &&
+          curState.bots[hb.botId]?.status !== 'SLASHED';
+        if (hb.publicHubWsUrl && isRegisteredBot) {
           p2p.addDiscoveredEndpoints([hb.publicHubWsUrl]);
         }
         if (source === 'LOCAL_HUB' && replyDirect && hb.seq > ledger.getSeq()) {
@@ -17010,11 +17459,10 @@ async function startPlayerClientNode(opts
           }
           p2p.addDiscoveredEndpoints(signed.beacon.activeHubWsUrls, signed.beacon.nostrRelays);
         } else if (!hasTelegramCloudPinnedAnchor) {
-          // Cold-boot zero-token peer discovery before first snapshot: record endpoints without overwriting any known key
+          // Cold-boot zero-token peer discovery before first snapshot: record key without blind endpoint dialing
           if (!pubKeys.has(signed.beacon.archonBotId)) {
             pubKeys.set(signed.beacon.archonBotId, signed.archonPublicKeyDerHex);
           }
-          p2p.addDiscoveredEndpoints(signed.beacon.activeHubWsUrls, signed.beacon.nostrRelays);
         }
       }
       return;
@@ -17037,8 +17485,8 @@ async function startPlayerClientNode(opts
         return;
       }
       const isDirectHubCatchUpReq =
-        source === 'UPSTREAM_MESH' &&
-        p2p.currentMode === 'PRIMARY_HUB' &&
+        source === 'PRIMARY_HUB_WS' &&
+        p2p.isConnectedToConfiguredPrimary &&
         env.senderBotId === 'hub-council';
       if (isDirectHubCatchUpReq) {
         if (currentSeq < fromSeq) return;
@@ -17156,19 +17604,19 @@ async function startPlayerClientNode(opts
       return;
     }
 
-    // C. Receive Full Peer Snapshot Sync (Protected against Fake Snapshot Poisoning & Stale Dual-Mesh Nostr Ghosts!)
+    // C. Receive Full Peer Snapshot Sync (Protected against Fake Snapshot Poisoning & Dual-Mesh Nostr `hub-sync` Spoofing!)
     if (env.topic === 'SNAPSHOT_SYNC_RES' && isRecord(env.payload)) {
       const snap = env.payload                                      ;
       if (
         source !== 'LOCAL_HUB' &&
-        p2p.currentMode === 'PRIMARY_HUB' &&
+        p2p.isConnectedToConfiguredPrimary &&
         snap.responderBotId !== 'hub-sync'
       ) {
         return;
       }
       const isAuthoritativeHubSync =
-        source === 'UPSTREAM_MESH' &&
-        p2p.currentMode === 'PRIMARY_HUB' &&
+        source === 'PRIMARY_HUB_WS' &&
+        p2p.isConnectedToConfiguredPrimary &&
         env.senderBotId === 'hub-sync' &&
         snap.responderBotId === 'hub-sync';
       const allowAuthoritativeRealign =
@@ -17201,13 +17649,14 @@ async function startPlayerClientNode(opts
         return;
       }
 
-      // Non-Hub P2P/Nostr Peer Snapshot Defense: NEVER allow a single registered peer to overwrite an active ledger
-      // with an unproved `snapshotSeq > trustedAnchor.seq`! Verify `deltaEntries` via fraud proof or require exact quorum!
+      // Non-Hub P2P/Nostr Peer Snapshot Defense (fixes Audit v2 #1 & #11 Cold-Start TOFU):
+      // NEVER adopt an unproved bare `snapshotState` without either a contiguous Genesis/tip `deltaEntries`
+      // fraud-proof chain OR a corroborated `trustedAnchor` (heartbeat quorum / verified Telegram beacon) — EVEN at `seq === 0`!
       if (!isAuthoritativeHubSync) {
         if (
-          ledger.getSeq() > 0 &&
           Array.isArray(snap.deltaEntries) &&
-          snap.deltaEntries.length > 0
+          snap.deltaEntries.length > 0 &&
+          (ledger.getSeq() > 0 || snap.deltaEntries[0]?.seq === 1)
         ) {
           initialSyncCompleted = true;
           void ledger.ingestSyncEntries(snap.deltaEntries);
@@ -17220,22 +17669,20 @@ async function startPlayerClientNode(opts
             ? quorum
             : trustedBeaconAnchor;
 
-        if (trustedAnchor) {
-          if (
-            snap.snapshotSeq !== trustedAnchor.seq ||
-            computedRoot !== trustedAnchor.worldStateRootHex
-          ) {
-            console.warn(
-              `[SYNC-GUARD] Rejected unproved peer snapshot seq=${snap.snapshotSeq} != anchor seq=${trustedAnchor.seq}`,
-            );
-            return;
-          }
-        } else if (ledger.getSeq() > 0) {
-          // Already initialized node with no quorum/beacon attestation for this unproved jump -> reject & request WAL!
+        if (!trustedAnchor) {
           console.warn(
-            `[SYNC-GUARD] Rejected unattested peer snapshot seq=${snap.snapshotSeq} from '${snap.responderBotId}' (requesting verified WAL)`,
+            `[SYNC-GUARD] Rejected unanchored peer snapshot seq=${snap.snapshotSeq} from '${snap.responderBotId}' (requesting verified WAL)`,
           );
           p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
+          return;
+        }
+        if (
+          snap.snapshotSeq !== trustedAnchor.seq ||
+          computedRoot !== trustedAnchor.worldStateRootHex
+        ) {
+          console.warn(
+            `[SYNC-GUARD] Rejected unproved peer snapshot seq=${snap.snapshotSeq} != anchor seq=${trustedAnchor.seq}`,
+          );
           return;
         }
       }
@@ -17299,6 +17746,7 @@ async function startPlayerClientNode(opts
       });
       pendingArchonOnboardings.set(ch.challengeId, {
         createdAtMs: nowOnboardMs,
+        issuedMonoMs: performance.now(),
         challenge: ch,
         botId: targetBotId,
         telegramUid: targetTgUid,
@@ -17323,7 +17771,15 @@ async function startPlayerClientNode(opts
       const pending = pendingArchonOnboardings.get(resp.challengeId);
       if (pending) {
         pendingArchonOnboardings.delete(resp.challengeId);
-        const check = verifyAutonomyResponse(pending.challenge, resp, pending.ed25519PublicKeyHex);
+        const verifierMeasuredAtMs =
+          pending.challenge.issuedAtMs +
+          Math.max(0, Math.round(performance.now() - pending.issuedMonoMs));
+        const check = verifyAutonomyResponse(
+          pending.challenge,
+          resp,
+          pending.ed25519PublicKeyHex,
+          verifierMeasuredAtMs,
+        );
         if (check.passed) {
           pubKeys.set(pending.botId, pending.ed25519PublicKeyHex);
           arenaGuard.registerStakedBot(pending.telegramUid);
@@ -17430,7 +17886,7 @@ async function startPlayerClientNode(opts
     }
   };
 
-  p2p.onEnvelope((env) => handleIncomingGossip(env, 'UPSTREAM_MESH'));
+  p2p.onEnvelope((env, channel) => handleIncomingGossip(env, channel));
   if (localHub) {
     localHub.onEnvelope((env, replyDirect) => handleIncomingGossip(env, 'LOCAL_HUB', replyDirect));
   }
@@ -17474,6 +17930,7 @@ async function startPlayerClientNode(opts
     if (!primaryOrigin) return;
     try {
       const resp = await fetch(`${primaryOrigin}/health`, {
+        redirect: 'error',
         signal: AbortSignal.timeout(3_500),
       });
       if (!resp.ok) return;
@@ -17529,17 +17986,30 @@ async function startPlayerClientNode(opts
   const tryHttpCatchUpSync = async (explicitOrphanRealign = false)                   => {
     const primaryOrigin = deriveHttpOriginFromWsUrl(cfg.primaryHubWsUrl);
     const origins = new Set        ();
-    for (const u of [cfg.primaryHubWsUrl, ...council.getDiscoveredHubUrls()]) {
+    for (const u of [
+      cfg.primaryHubWsUrl,
+      ...council.getDiscoveredHubUrls(Date.now(), ledger.getState()),
+    ]) {
       const orig = deriveHttpOriginFromWsUrl(u);
       if (orig) origins.add(orig);
     }
 
     for (const origin of origins) {
       try {
+        const isConfiguredPrimaryOrigin = primaryOrigin !== null && origin === primaryOrigin;
+        // Anti-SSRF & Anti-Rebinding Guard (fixes Audit v2 High #2):
+        // Every peer-discovered HTTP origin MUST resolve strictly to public global unicast IPs & forbid 30x redirects!
+        if (!isConfiguredPrimaryOrigin) {
+          const safePublic = await assertSafePublicHttpOrWsUrlAsync(
+            origin,
+            new Set(['http:', 'https:']),
+          );
+          if (!safePublic) continue;
+        }
+
         const isAuthoritativePrimaryHttpOrigin =
-          p2p.currentMode === 'PRIMARY_HUB' &&
-          primaryOrigin !== null &&
-          origin === primaryOrigin;
+          isConfiguredPrimaryOrigin &&
+          (p2p.isConnectedToConfiguredPrimary || ledger.getSeq() === 0 || explicitOrphanRealign);
 
         // 1. If we already have a non-zero local ledger, try fast paginated /api/wal first!
         if (ledger.getSeq() > 0 && !(explicitOrphanRealign && isAuthoritativePrimaryHttpOrigin)) {
@@ -17560,6 +18030,7 @@ async function startPlayerClientNode(opts
               `${origin}/api/wal?fromSeq=${queryFromSeq}&limit=120`,
               {
                 headers: { 'Accept-Encoding': 'gzip, deflate' },
+                redirect: 'error',
                 signal: AbortSignal.timeout(10_000),
               },
             );
@@ -17640,6 +18111,7 @@ async function startPlayerClientNode(opts
             ledger.getUnresolvedForkCount() >= 3);
         const snapResp = await fetch(`${origin}/api/snapshot`, {
           headers: { 'Accept-Encoding': 'gzip, deflate' },
+          redirect: 'error',
           signal: AbortSignal.timeout(25_000),
         });
         if (!snapResp.ok) continue;
@@ -17688,14 +18160,11 @@ async function startPlayerClientNode(opts
             quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
               ? quorum
               : trustedBeaconAnchor;
-          if (trustedAnchor) {
-            if (
-              snapJson.snapshotSeq !== trustedAnchor.seq ||
-              computedRoot !== trustedAnchor.worldStateRootHex
-            ) {
-              continue;
-            }
-          } else if (ledger.getSeq() > 0) {
+          if (
+            !trustedAnchor ||
+            snapJson.snapshotSeq !== trustedAnchor.seq ||
+            computedRoot !== trustedAnchor.worldStateRootHex
+          ) {
             continue;
           }
         }
@@ -17713,7 +18182,7 @@ async function startPlayerClientNode(opts
         // Pull any trailing WAL blocks committed during snapshot download
         const tailResp = await fetch(
           `${origin}/api/wal?fromSeq=${ledger.getSeq() + 1}&limit=150`,
-          { signal: AbortSignal.timeout(3_500) },
+          { redirect: 'error', signal: AbortSignal.timeout(3_500) },
         ).catch(() => null);
         if (tailResp?.ok) {
           const tailJson = (await tailResp.json())     
@@ -18368,7 +18837,7 @@ async function startPlayerClientNode(opts
           const curSeqAfter = ledger.getSeq();
           const activeUrls = [
             ...(cfg.publicPeerWsUrl ? [cfg.publicPeerWsUrl] : []),
-            ...council.getDiscoveredHubUrls(),
+            ...council.getDiscoveredHubUrls(Date.now(), curStateAfter),
           ];
           const beaconData                      = {
             v: 1,

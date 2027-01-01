@@ -52,14 +52,23 @@ export const FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH = 141;
 export const ENDGAME_ASTROPHYSICS_FORK_EPOCH = 300;
 
 /**
+ * Hard-fork Epoch activation height for EigenTrust Conflict-Free Multi-Juror Hardening
+ * (Kamvar, Schlosser & Garcia-Molina 2003, WWW: every certifying juror must have zero
+ * bilateral/unilateral trade-flow conflict with the proposer, and industrial PoPW quorum
+ * scales up to 3 independent industrialized civilizations).
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 350).
+ */
+export const JURY_CONFLICT_HARDENING_FORK_EPOCH = 350;
+
+/**
  * Out-of-Band Protocol Fork-ID & Monotonic Build Descriptor
  * - Grounded in Buterin, Szilágyi & Beregszaszi (2019), Ethereum EIP-2124 ("Fork identifier for chain compatibility checks"),
  *   and Lamport (1978, Commun. ACM 21(7), 558-565) logical monotonic build ordering (`CHAOS_PROTOCOL_BUILD_SEQ`).
  * - Purely informational HUD/health telemetry: NEVER enters `WorldState` or `computeWorldStateRoot` (100% state-root invariant).
  */
 export const CHAOS_PROTOCOL_RELEASE_TAG = 'v1.0.0';
-export const CHAOS_PROTOCOL_BUILD_SEQ = 30002;
-export const CHAOS_LATEST_FORK_EPOCH = ENDGAME_ASTROPHYSICS_FORK_EPOCH;
+export const CHAOS_PROTOCOL_BUILD_SEQ = 30003;
+export const CHAOS_LATEST_FORK_EPOCH = JURY_CONFLICT_HARDENING_FORK_EPOCH;
 export const CHAOS_OFFICIAL_RELEASE_URL =
   'https://github.com/cub4libre/chaos-silicon-arena/releases/tag/v1.0.0';
 

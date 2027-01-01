@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   FIRST_PRINCIPLES_PHYSICS_FORK_EPOCH,
   applyWorldAction,
@@ -987,6 +988,7 @@ export class DistributedJuryCoordinator {
       panelBotIds = selectConflictFreeJury({
         epochPulseHashHex: state.currentPulse.pulseHashHex,
         proposalId: params.proposal.id,
+        reactionFingerprintHex: computeCanonicalReactionFingerprint(params.proposal),
         proposerBotId: params.proposal.proposerBotId,
         candidateBotIds: candidates,
         tradeGraph: this.tradeGraph,
@@ -1113,9 +1115,8 @@ export class DistributedJuryCoordinator {
     for (const signer of localSigners) {
       if (!payload.panelBotIds.includes(signer.botId)) continue;
 
-      const saltHex = sha256Hex(
-        `P2P_BLIND_JURY_SALT:${signer.botId}:${payload.proposal.id}:${Date.now()}`,
-      ).slice(0, 24);
+      // Pedersen (1991) / Blum (1983) Information-Theoretically Hiding 128-bit CSPRNG Vote Salt (fixes Audit v2 #12!)
+      const saltHex = randomBytes(16).toString('hex');
       const approve = true;
       const assessedMinTempK = payload.proposal.minTempK;
 

@@ -81,6 +81,11 @@ interface WsClientConn {
   buffer: Buffer;
   lastSeenMs: number;
   alive: boolean;
+  /** Token-bucket burst allowance for incremental SYNC_REQ (fixes Audit v2 High #5) */
+  syncReqTokens: number;
+  lastSyncReqRefillMs: number;
+  /** Minimum 4,000 ms cooldown between multi-MB full SNAPSHOT_SYNC_RES frames per socket */
+  lastFullSnapshotSentMs: number;
 }
 
 export interface BotPhysicalObservables {
@@ -353,6 +358,12 @@ export class UnifiedRelayAndObservatoryHub {
   private readonly blueprintCrafters = new Map<string, Map<string, number>>();
   private readonly washBarterPairs = new Set<string>();
   private cachedRootMemo: { seq: number; stateRef: WorldState; rootHex: string } | null = null;
+  private cachedSnapshotSyncMemo: {
+    seq: number;
+    stateRef: WorldState;
+    pubKeyCount: number;
+    serializedPayloadJson: string;
+  } | null = null;
   private readonly cachedTopologies = new Map<string, PlanetTopology>();
   private readonly cachedFullStatePayloads = new Map<
     string,
@@ -1315,12 +1326,16 @@ export class UnifiedRelayAndObservatoryHub {
     );
 
     const id = `peer_${++this.clientSeq}`;
+    const nowConnMs = Date.now();
     const conn: WsClientConn = {
       id,
       socket,
       buffer: head.length > 0 ? Buffer.from(head) : Buffer.alloc(0),
-      lastSeenMs: Date.now(),
+      lastSeenMs: nowConnMs,
       alive: true,
+      syncReqTokens: 8,
+      lastSyncReqRefillMs: nowConnMs,
+      lastFullSnapshotSentMs: 0,
     };
     this.clients.set(id, conn);
 
@@ -1497,10 +1512,25 @@ export class UnifiedRelayAndObservatoryHub {
       return;
     }
 
+    // Dedup envelopeId BEFORE serving SYNC_REQ so replayed frames cannot amplify CPU/bandwidth (fixes Audit v2 High #5)!
+    if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
+      return;
+    }
+
     // Handle direct Catch-Up Sync Request when this Hub is at or ahead of the requested sequence.
     // If `fromSeq > latestSeq + 1`, this Hub itself is lagging behind the requester — let `SYNC_REQ`
     // fall through so connected ahead-of-hub peers can answer AND our Hub runner can catch up!
     if (env.topic === 'SYNC_REQ') {
+      // Per-connection Turner (1986) token-bucket rate limiter (8 burst, 4 req/sec sustained)
+      const nowReqMs = Date.now();
+      const elapsedSec = Math.max(0, (nowReqMs - conn.lastSyncReqRefillMs) / 1_000);
+      conn.syncReqTokens = Math.min(8, conn.syncReqTokens + elapsedSec * 4);
+      conn.lastSyncReqRefillMs = nowReqMs;
+      if (conn.syncReqTokens < 1) {
+        return;
+      }
+      conn.syncReqTokens -= 1;
+
       const reqPayload = env.payload as { fromSeq?: number; forceSnapshot?: boolean } | undefined;
       const fromSeq =
         typeof reqPayload?.fromSeq === 'number' && Number.isInteger(reqPayload.fromSeq)
@@ -1522,20 +1552,48 @@ export class UnifiedRelayAndObservatoryHub {
           fromSeq <= latestSeq &&
           (forceSnapshot || !hasContiguousWal || latestSeq - fromSeq > 1_500)
         ) {
-          this.sendDirectToConn(conn, {
-            envelopeId: `snap_sync_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
-            senderBotId: 'hub-sync',
-            topic: 'SNAPSHOT_SYNC_RES',
-            payload: {
+          // Per-socket 4,000 ms cooldown on multi-MB full snapshot responses
+          if (nowReqMs - conn.lastFullSnapshotSentMs < 4_000) {
+            return;
+          }
+          conn.lastFullSnapshotSentMs = nowReqMs;
+
+          const pubKeyDir = this.provider.getPubKeyDirectory ? this.provider.getPubKeyDirectory() : {};
+          const pubKeyCount = Object.keys(pubKeyDir).length;
+          let payloadJson: string;
+          if (
+            this.cachedSnapshotSyncMemo &&
+            this.cachedSnapshotSyncMemo.seq === latestSeq &&
+            this.cachedSnapshotSyncMemo.stateRef === currentState &&
+            this.cachedSnapshotSyncMemo.pubKeyCount === pubKeyCount
+          ) {
+            payloadJson = this.cachedSnapshotSyncMemo.serializedPayloadJson;
+          } else {
+            const memoRoot = this.getMemoizedStateRoot(latestSeq, currentState);
+            payloadJson = JSON.stringify({
               responderBotId: 'hub-sync',
               snapshotSeq: latestSeq,
-              worldStateRootHex: computeWorldStateRoot(currentState),
+              worldStateRootHex: memoRoot,
               snapshotState: currentState,
-              pubKeyDirectory: this.provider.getPubKeyDirectory ? this.provider.getPubKeyDirectory() : {},
+              pubKeyDirectory: pubKeyDir,
               deltaEntries: [],
-            },
-            timestampMs: Date.now(),
-          });
+            });
+            this.cachedSnapshotSyncMemo = {
+              seq: latestSeq,
+              stateRef: currentState,
+              pubKeyCount,
+              serializedPayloadJson: payloadJson,
+            };
+          }
+
+          const envId = `snap_sync_${nowReqMs}_${Math.random().toString(16).slice(2, 10)}`;
+          const rawFrameJson = `{"envelopeId":${JSON.stringify(envId)},"senderBotId":"hub-sync","topic":"SNAPSHOT_SYNC_RES","payload":${payloadJson},"timestampMs":${nowReqMs}}`;
+          try {
+            conn.socket.write(encodeWsTextFrame(rawFrameJson));
+          } catch {
+            conn.socket.destroy();
+            this.clients.delete(conn.id);
+          }
           return;
         }
 
@@ -1552,18 +1610,14 @@ export class UnifiedRelayAndObservatoryHub {
         }
 
         this.sendDirectToConn(conn, {
-          envelopeId: `sync_res_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`,
+          envelopeId: `sync_res_${nowReqMs}_${Math.random().toString(16).slice(2, 10)}`,
           senderBotId: 'hub-sync',
           topic: 'SYNC_RES',
           payload: { entries: boundedBatch, latestSeq },
-          timestampMs: Date.now(),
+          timestampMs: nowReqMs,
         });
         return;
       }
-    }
-
-    if (!this.seenEnvelopes.checkAndAdd(env.envelopeId)) {
-      return;
     }
 
     // Opportunistically cache incoming POST_BARTER_OFFER specs in real time

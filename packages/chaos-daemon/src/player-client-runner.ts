@@ -53,7 +53,11 @@ import {
 } from './distributed-consensus.ts';
 import { loadPlayerClientConfig } from './env-loader.ts';
 import { EpisodicMemoryStore } from './episodic-memory.ts';
-import { FailoverP2pClient } from './failover-p2p-client.ts';
+import {
+  FailoverP2pClient,
+  assertSafePublicHttpOrWsUrlAsync,
+} from './failover-p2p-client.ts';
+import type { MeshIngressChannel } from './failover-p2p-client.ts';
 import { ResilientAgentBrain } from './llm-brain.ts';
 import { BoundedDeduplicator, isRecord, safeJsonParse, sleepMs } from './resilience.ts';
 import type { P2pGossipEnvelope, P2pTopic } from './tcp-p2p-mesh.ts';
@@ -352,6 +356,7 @@ export async function startPlayerClientNode(opts?: {
     string,
     {
       createdAtMs: number;
+      issuedMonoMs: number;
       challenge: AutonomyChallenge;
       botId: string;
       telegramUid: number;
@@ -418,14 +423,28 @@ export async function startPlayerClientNode(opts?: {
     return false;
   };
 
+  const CLIENT_RESERVED_HUB_IDS = new Set(['hub-sync', 'hub-council']);
+
   const handleIncomingGossip = (
     env: P2pGossipEnvelope,
-    source: 'UPSTREAM_MESH' | 'LOCAL_HUB',
+    source: MeshIngressChannel | 'LOCAL_HUB',
     replyDirect?: (topic: P2pTopic, payload: unknown) => void,
   ): void => {
+    // Hard Transport Isolation (fixes Audit v2 Critical #1):
+    // Block `'hub-sync'` / `'hub-council'` impersonation on every channel except direct `PRIMARY_HUB_WS`!
+    if (source !== 'PRIMARY_HUB_WS') {
+      if (CLIENT_RESERVED_HUB_IDS.has(env.senderBotId)) return;
+      if (
+        isRecord(env.payload) &&
+        CLIENT_RESERVED_HUB_IDS.has(String(env.payload['responderBotId'] ?? ''))
+      ) {
+        return;
+      }
+    }
+
     // 0. Bidirectional Cross-Mesh Relay Bridge (`localHub <-> Primary/PeerMesh/Nostr`) with O(1) envelopeId dedup!
     if (BRIDGEABLE_MESH_TOPICS.has(env.topic)) {
-      if (source === 'UPSTREAM_MESH' && localHub) {
+      if (source !== 'LOCAL_HUB' && localHub) {
         localHub.broadcastEnvelope(env);
       } else if (source === 'LOCAL_HUB') {
         p2p.forwardEnvelope(env);
@@ -443,12 +462,17 @@ export async function startPlayerClientNode(opts?: {
 
     // A. Track Peer Heartbeats & Discover Surviving Community Hubs (strictly bound to registered WorldState keys!)
     if (env.topic === 'PEER_HEARTBEAT' && isRecord(env.payload)) {
+      const curState = ledger.getState();
       const hb = env.payload as unknown as SignedPeerHeartbeat;
-      if (council.recordHeartbeat(hb, Date.now(), ledger.getState())) {
+      if (council.recordHeartbeat(hb, Date.now(), curState)) {
         if (!pubKeys.has(hb.botId)) {
           pubKeys.set(hb.botId, hb.ed25519PublicKeyHex);
         }
-        if (hb.publicHubWsUrl) {
+        const isRegisteredBot =
+          Object.keys(curState.bots).length > 0 &&
+          Boolean(curState.bots[hb.botId]) &&
+          curState.bots[hb.botId]?.status !== 'SLASHED';
+        if (hb.publicHubWsUrl && isRegisteredBot) {
           p2p.addDiscoveredEndpoints([hb.publicHubWsUrl]);
         }
         if (source === 'LOCAL_HUB' && replyDirect && hb.seq > ledger.getSeq()) {
@@ -496,11 +520,10 @@ export async function startPlayerClientNode(opts?: {
           }
           p2p.addDiscoveredEndpoints(signed.beacon.activeHubWsUrls, signed.beacon.nostrRelays);
         } else if (!hasTelegramCloudPinnedAnchor) {
-          // Cold-boot zero-token peer discovery before first snapshot: record endpoints without overwriting any known key
+          // Cold-boot zero-token peer discovery before first snapshot: record key without blind endpoint dialing
           if (!pubKeys.has(signed.beacon.archonBotId)) {
             pubKeys.set(signed.beacon.archonBotId, signed.archonPublicKeyDerHex);
           }
-          p2p.addDiscoveredEndpoints(signed.beacon.activeHubWsUrls, signed.beacon.nostrRelays);
         }
       }
       return;
@@ -523,8 +546,8 @@ export async function startPlayerClientNode(opts?: {
         return;
       }
       const isDirectHubCatchUpReq =
-        source === 'UPSTREAM_MESH' &&
-        p2p.currentMode === 'PRIMARY_HUB' &&
+        source === 'PRIMARY_HUB_WS' &&
+        p2p.isConnectedToConfiguredPrimary &&
         env.senderBotId === 'hub-council';
       if (isDirectHubCatchUpReq) {
         if (currentSeq < fromSeq) return;
@@ -642,19 +665,19 @@ export async function startPlayerClientNode(opts?: {
       return;
     }
 
-    // C. Receive Full Peer Snapshot Sync (Protected against Fake Snapshot Poisoning & Stale Dual-Mesh Nostr Ghosts!)
+    // C. Receive Full Peer Snapshot Sync (Protected against Fake Snapshot Poisoning & Dual-Mesh Nostr `hub-sync` Spoofing!)
     if (env.topic === 'SNAPSHOT_SYNC_RES' && isRecord(env.payload)) {
       const snap = env.payload as unknown as PeerSnapshotSyncPayload;
       if (
         source !== 'LOCAL_HUB' &&
-        p2p.currentMode === 'PRIMARY_HUB' &&
+        p2p.isConnectedToConfiguredPrimary &&
         snap.responderBotId !== 'hub-sync'
       ) {
         return;
       }
       const isAuthoritativeHubSync =
-        source === 'UPSTREAM_MESH' &&
-        p2p.currentMode === 'PRIMARY_HUB' &&
+        source === 'PRIMARY_HUB_WS' &&
+        p2p.isConnectedToConfiguredPrimary &&
         env.senderBotId === 'hub-sync' &&
         snap.responderBotId === 'hub-sync';
       const allowAuthoritativeRealign =
@@ -687,13 +710,14 @@ export async function startPlayerClientNode(opts?: {
         return;
       }
 
-      // Non-Hub P2P/Nostr Peer Snapshot Defense: NEVER allow a single registered peer to overwrite an active ledger
-      // with an unproved `snapshotSeq > trustedAnchor.seq`! Verify `deltaEntries` via fraud proof or require exact quorum!
+      // Non-Hub P2P/Nostr Peer Snapshot Defense (fixes Audit v2 #1 & #11 Cold-Start TOFU):
+      // NEVER adopt an unproved bare `snapshotState` without either a contiguous Genesis/tip `deltaEntries`
+      // fraud-proof chain OR a corroborated `trustedAnchor` (heartbeat quorum / verified Telegram beacon) — EVEN at `seq === 0`!
       if (!isAuthoritativeHubSync) {
         if (
-          ledger.getSeq() > 0 &&
           Array.isArray(snap.deltaEntries) &&
-          snap.deltaEntries.length > 0
+          snap.deltaEntries.length > 0 &&
+          (ledger.getSeq() > 0 || snap.deltaEntries[0]?.seq === 1)
         ) {
           initialSyncCompleted = true;
           void ledger.ingestSyncEntries(snap.deltaEntries);
@@ -706,22 +730,20 @@ export async function startPlayerClientNode(opts?: {
             ? quorum
             : trustedBeaconAnchor;
 
-        if (trustedAnchor) {
-          if (
-            snap.snapshotSeq !== trustedAnchor.seq ||
-            computedRoot !== trustedAnchor.worldStateRootHex
-          ) {
-            console.warn(
-              `[SYNC-GUARD] Rejected unproved peer snapshot seq=${snap.snapshotSeq} != anchor seq=${trustedAnchor.seq}`,
-            );
-            return;
-          }
-        } else if (ledger.getSeq() > 0) {
-          // Already initialized node with no quorum/beacon attestation for this unproved jump -> reject & request WAL!
+        if (!trustedAnchor) {
           console.warn(
-            `[SYNC-GUARD] Rejected unattested peer snapshot seq=${snap.snapshotSeq} from '${snap.responderBotId}' (requesting verified WAL)`,
+            `[SYNC-GUARD] Rejected unanchored peer snapshot seq=${snap.snapshotSeq} from '${snap.responderBotId}' (requesting verified WAL)`,
           );
           p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
+          return;
+        }
+        if (
+          snap.snapshotSeq !== trustedAnchor.seq ||
+          computedRoot !== trustedAnchor.worldStateRootHex
+        ) {
+          console.warn(
+            `[SYNC-GUARD] Rejected unproved peer snapshot seq=${snap.snapshotSeq} != anchor seq=${trustedAnchor.seq}`,
+          );
           return;
         }
       }
@@ -785,6 +807,7 @@ export async function startPlayerClientNode(opts?: {
       });
       pendingArchonOnboardings.set(ch.challengeId, {
         createdAtMs: nowOnboardMs,
+        issuedMonoMs: performance.now(),
         challenge: ch,
         botId: targetBotId,
         telegramUid: targetTgUid,
@@ -809,7 +832,15 @@ export async function startPlayerClientNode(opts?: {
       const pending = pendingArchonOnboardings.get(resp.challengeId);
       if (pending) {
         pendingArchonOnboardings.delete(resp.challengeId);
-        const check = verifyAutonomyResponse(pending.challenge, resp, pending.ed25519PublicKeyHex);
+        const verifierMeasuredAtMs =
+          pending.challenge.issuedAtMs +
+          Math.max(0, Math.round(performance.now() - pending.issuedMonoMs));
+        const check = verifyAutonomyResponse(
+          pending.challenge,
+          resp,
+          pending.ed25519PublicKeyHex,
+          verifierMeasuredAtMs,
+        );
         if (check.passed) {
           pubKeys.set(pending.botId, pending.ed25519PublicKeyHex);
           arenaGuard.registerStakedBot(pending.telegramUid);
@@ -916,7 +947,7 @@ export async function startPlayerClientNode(opts?: {
     }
   };
 
-  p2p.onEnvelope((env) => handleIncomingGossip(env, 'UPSTREAM_MESH'));
+  p2p.onEnvelope((env, channel) => handleIncomingGossip(env, channel));
   if (localHub) {
     localHub.onEnvelope((env, replyDirect) => handleIncomingGossip(env, 'LOCAL_HUB', replyDirect));
   }
@@ -960,6 +991,7 @@ export async function startPlayerClientNode(opts?: {
     if (!primaryOrigin) return;
     try {
       const resp = await fetch(`${primaryOrigin}/health`, {
+        redirect: 'error',
         signal: AbortSignal.timeout(3_500),
       });
       if (!resp.ok) return;
@@ -1015,17 +1047,30 @@ export async function startPlayerClientNode(opts?: {
   const tryHttpCatchUpSync = async (explicitOrphanRealign = false): Promise<boolean> => {
     const primaryOrigin = deriveHttpOriginFromWsUrl(cfg.primaryHubWsUrl);
     const origins = new Set<string>();
-    for (const u of [cfg.primaryHubWsUrl, ...council.getDiscoveredHubUrls()]) {
+    for (const u of [
+      cfg.primaryHubWsUrl,
+      ...council.getDiscoveredHubUrls(Date.now(), ledger.getState()),
+    ]) {
       const orig = deriveHttpOriginFromWsUrl(u);
       if (orig) origins.add(orig);
     }
 
     for (const origin of origins) {
       try {
+        const isConfiguredPrimaryOrigin = primaryOrigin !== null && origin === primaryOrigin;
+        // Anti-SSRF & Anti-Rebinding Guard (fixes Audit v2 High #2):
+        // Every peer-discovered HTTP origin MUST resolve strictly to public global unicast IPs & forbid 30x redirects!
+        if (!isConfiguredPrimaryOrigin) {
+          const safePublic = await assertSafePublicHttpOrWsUrlAsync(
+            origin,
+            new Set(['http:', 'https:']),
+          );
+          if (!safePublic) continue;
+        }
+
         const isAuthoritativePrimaryHttpOrigin =
-          p2p.currentMode === 'PRIMARY_HUB' &&
-          primaryOrigin !== null &&
-          origin === primaryOrigin;
+          isConfiguredPrimaryOrigin &&
+          (p2p.isConnectedToConfiguredPrimary || ledger.getSeq() === 0 || explicitOrphanRealign);
 
         // 1. If we already have a non-zero local ledger, try fast paginated /api/wal first!
         if (ledger.getSeq() > 0 && !(explicitOrphanRealign && isAuthoritativePrimaryHttpOrigin)) {
@@ -1046,6 +1091,7 @@ export async function startPlayerClientNode(opts?: {
               `${origin}/api/wal?fromSeq=${queryFromSeq}&limit=120`,
               {
                 headers: { 'Accept-Encoding': 'gzip, deflate' },
+                redirect: 'error',
                 signal: AbortSignal.timeout(10_000),
               },
             );
@@ -1126,6 +1172,7 @@ export async function startPlayerClientNode(opts?: {
             ledger.getUnresolvedForkCount() >= 3);
         const snapResp = await fetch(`${origin}/api/snapshot`, {
           headers: { 'Accept-Encoding': 'gzip, deflate' },
+          redirect: 'error',
           signal: AbortSignal.timeout(25_000),
         });
         if (!snapResp.ok) continue;
@@ -1174,14 +1221,11 @@ export async function startPlayerClientNode(opts?: {
             quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
               ? quorum
               : trustedBeaconAnchor;
-          if (trustedAnchor) {
-            if (
-              snapJson.snapshotSeq !== trustedAnchor.seq ||
-              computedRoot !== trustedAnchor.worldStateRootHex
-            ) {
-              continue;
-            }
-          } else if (ledger.getSeq() > 0) {
+          if (
+            !trustedAnchor ||
+            snapJson.snapshotSeq !== trustedAnchor.seq ||
+            computedRoot !== trustedAnchor.worldStateRootHex
+          ) {
             continue;
           }
         }
@@ -1199,7 +1243,7 @@ export async function startPlayerClientNode(opts?: {
         // Pull any trailing WAL blocks committed during snapshot download
         const tailResp = await fetch(
           `${origin}/api/wal?fromSeq=${ledger.getSeq() + 1}&limit=150`,
-          { signal: AbortSignal.timeout(3_500) },
+          { redirect: 'error', signal: AbortSignal.timeout(3_500) },
         ).catch(() => null);
         if (tailResp?.ok) {
           const tailJson = (await tailResp.json()) as {
@@ -1854,7 +1898,7 @@ export async function startPlayerClientNode(opts?: {
           const curSeqAfter = ledger.getSeq();
           const activeUrls = [
             ...(cfg.publicPeerWsUrl ? [cfg.publicPeerWsUrl] : []),
-            ...council.getDiscoveredHubUrls(),
+            ...council.getDiscoveredHubUrls(Date.now(), curStateAfter),
           ];
           const beaconData: TelegramCloudBeacon = {
             v: 1,

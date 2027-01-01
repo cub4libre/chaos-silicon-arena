@@ -79,16 +79,27 @@ describe('CHAOS Node — Phase 2 Distributed Consensus, Blind Jury & 4D Anti-Che
       maxLatencyMs: 800,
     });
 
-    // Autonomous node responds in 45 ms -> PASS
+    // Autonomous node responds in 45 ms (measured by verifier's own clock!) -> PASS
     const fastResp = solveAutonomyChallenge(challenge, target.privateKeyDerHex, 10_045);
-    const verifyFast = verifyAutonomyResponse(challenge, fastResp, target.publicKeyDerHex);
+    const verifyFast = verifyAutonomyResponse(challenge, fastResp, target.publicKeyDerHex, 10_045);
     assert.equal(verifyFast.passed, true);
 
     // Human typing takes 2,300 ms -> FAIL
     const slowResp = solveAutonomyChallenge(challenge, target.privateKeyDerHex, 12_300);
-    const verifySlow = verifyAutonomyResponse(challenge, slowResp, target.publicKeyDerHex);
+    const verifySlow = verifyAutonomyResponse(challenge, slowResp, target.publicKeyDerHex, 12_300);
     assert.equal(verifySlow.passed, false);
     assert.match(verifySlow.reason ?? '', /Autonomy timeout/);
+
+    // Adversarial Human Forging `respondedAtMs = 10_010` (+10ms fake claim) while verifier receives at `12_300` -> MUST FAIL!
+    const forgedClockResp = solveAutonomyChallenge(challenge, target.privateKeyDerHex, 10_010);
+    const verifyForgedClock = verifyAutonomyResponse(
+      challenge,
+      forgedClockResp,
+      target.publicKeyDerHex,
+      12_300,
+    );
+    assert.equal(verifyForgedClock.passed, false);
+    assert.equal(verifyForgedClock.latencyMs, 2_300);
   });
 
   it('TradeGraphTracker keeps 0% tax on balanced barter, applies up to 95% Sybil tax on one-way feeding, and enforces jury recusal', () => {
