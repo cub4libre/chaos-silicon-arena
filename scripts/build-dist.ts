@@ -276,9 +276,11 @@ function buildDistributions(): void {
     'CHAOS_HUB_PORT=19780',
     'CHAOS_PUBLIC_PEER_WS_URL=',
     '',
-    '# [可选] TON 区块链 ChaosRegistry 质押验资合约配置',
+    '# [可选] TON 区块链 ChaosRegistry 质押验资合约配置（配置合约地址或开启 CHAOS_STRICT_TON_STAKE=true 时强制链上 Fail-Closed 验资）',
     'TON_RPC_URL=https://toncenter.com/api/v2/jsonRPC',
     'CHAOS_REGISTRY_CONTRACT_ADDRESS=',
+    'CHAOS_SEASON_ID=1',
+    'CHAOS_STRICT_TON_STAKE=false',
     '',
   ].join('\r\n');
 

@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { gzipSync } from 'node:zlib';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
@@ -14,6 +14,7 @@ import {
   forgeGenesisSeed,
   generatePlanet,
   mineEpochAdvancePowTicket,
+  sha256Hex,
 } from '../../chaos-core/src/index.ts';
 import {
   createAutonomyChallenge,
@@ -58,7 +59,16 @@ import {
   verifyBip340Schnorr,
   verifySignedNostrNip01Event,
 } from '../src/nostr-schnorr.ts';
-import { TonChainRegistryBridge } from '../src/ton-chain-bridge.ts';
+import {
+  CHAOS_TON_DOMAIN_ANCHOR,
+  CHAOS_TON_DOMAIN_FRAUD_ATTEST,
+  CHAOS_TON_DOMAIN_PATENT,
+  TonChainRegistryBridge,
+  computeTvmEpochAnchorCellHash,
+  computeTvmOrdinaryLeafCellHash,
+  extractEd25519PubKeyUint256Hex,
+  verifyTvmCellDigestEd25519,
+} from '../src/ton-chain-bridge.ts';
 import { CrashSafeWalStore } from '../src/wal-store.ts';
 import {
   UnifiedRelayAndObservatoryHub,
@@ -3678,5 +3688,238 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       if (hub2) await hub2.close();
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('ChaosRegistry TON Smart Contract & TVM Cell-Hash Bridge Red-Team Suite (C-1, H-1, H-2, M-1..M-3, L-1..L-3)', async () => {
+    const v1 = generateBotIdentity('val-1');
+    const v2 = generateBotIdentity('val-2');
+    const v3 = generateBotIdentity('val-3');
+    const attacker = generateBotIdentity('mallory');
+    const honestBot = generateBotIdentity('bot-42');
+
+    // 1. Exact TVM Standard Cell Representation Hash (`d1=0x00, d2=2*len`) & SPKI -> uint256 pubkey extraction
+    const pk1 = extractEd25519PubKeyUint256Hex(v1.publicKeyDerHex);
+    const pk2 = extractEd25519PubKeyUint256Hex(v2.publicKeyDerHex);
+    const pk3 = extractEd25519PubKeyUint256Hex(v3.publicKeyDerHex);
+    assert.match(pk1, /^0x[0-9a-f]{64}$/);
+    const samplePayload = Buffer.from('01020304', 'hex');
+    const expectedReprHash = createHash('sha256')
+      .update(Buffer.from([0x00, 0x08, 0x01, 0x02, 0x03, 0x04]))
+      .digest('hex');
+    assert.equal(computeTvmOrdinaryLeafCellHash(samplePayload).toString('hex'), expectedReprHash);
+
+    const bridge = new TonChainRegistryBridge({
+      rpcUrl: 'https://mock-ton-fail.local/api/v2/jsonRPC',
+      contractAddress: 'EQC_CHAOS_HARDENED_REGISTRY_CONTRACT_ADDR_0001',
+      seasonId: 1,
+      fetchImpl: async () => {
+        throw new Error('Simulated TON RPC network outage');
+      },
+    });
+
+    // 2. [H-1] Fail-Closed Stake Verification when contractAddress is configured & RPC fails (blocks unverified Sybils!)
+    assert.equal(bridge.strictOnChainStake, true);
+    const failClosedRes = await bridge.verifyOnChainBotStake(424242);
+    assert.equal(failClosedRes.meetsMinimumStake, false);
+    assert.equal(failClosedRes.usedHybridFallback, false);
+    assert.equal(failClosedRes.verifiedOnChain, false);
+
+    // Explicit `strictOnChainStake: true` without contractAddress MUST ALSO fail-closed!
+    const strictUnsetBridge = new TonChainRegistryBridge({
+      rpcUrl: 'https://toncenter.com/api/v2/jsonRPC',
+      contractAddress: '',
+      strictOnChainStake: true,
+    });
+    const strictUnsetRes = await strictUnsetBridge.verifyOnChainBotStake(424242);
+    assert.equal(strictUnsetRes.meetsMinimumStake, false);
+    assert.equal(strictUnsetRes.usedHybridFallback, false);
+
+    // Verified TTL Cache resilience: once a bot's >= 5 TON stake is verified on-chain, a subsequent transient RPC outage preserves access within TTL
+    let rpcOnline = true;
+    const cachedBridge = new TonChainRegistryBridge({
+      rpcUrl: 'https://mock-ton-cache.local/api/v2/jsonRPC',
+      contractAddress: 'EQC_CHAOS_HARDENED_REGISTRY_CONTRACT_ADDR_0001',
+      stakeCacheTtlMs: 60_000,
+      fetchImpl: async () => {
+        if (!rpcOnline) throw new Error('Transient TON RPC 503');
+        return new Response(
+          JSON.stringify({ ok: true, result: { exit_code: 0, stack: [['num', '0x12a05f200']] } }), // 5.0 TON
+          { status: 200 },
+        );
+      },
+    });
+    const firstCheck = await cachedBridge.verifyOnChainBotStake(777);
+    assert.equal(firstCheck.meetsMinimumStake, true);
+    assert.equal(firstCheck.verifiedOnChain, true);
+    rpcOnline = false;
+    const cachedCheck = await cachedBridge.verifyOnChainBotStake(777);
+    assert.equal(cachedCheck.meetsMinimumStake, true);
+    assert.equal(cachedCheck.usedCachedVerification, true);
+    const unverifiedDuringOutage = await cachedBridge.verifyOnChainBotStake(888);
+    assert.equal(unverifiedDuringOutage.meetsMinimumStake, false);
+
+    // 3. [C-1 + L-2] BFT Validator Quorum over TVM Cell Hash (`0x43484131`), Ascending Key Uniqueness & MaxEpochStep=32
+    const rootEpoch1 = sha256Hex('honest-epoch-1-root');
+    const validAnchor = bridge.buildSignedEpochAnchorPayload({
+      archonIdentity: v1,
+      coSignerIdentities: [v3, v2, v1], // intentional duplicates & unsorted input -> auto-deduped & ascending-sorted!
+      epoch: 1,
+      worldStateRootHex: rootEpoch1,
+    });
+    assert.equal(validAnchor.quorumSignatureCount, 3);
+    assert.equal(
+      validAnchor.tvmCellHashHex,
+      `0x${computeTvmEpochAnchorCellHash(1, 1, rootEpoch1).toString('hex')}`,
+    );
+    assert.ok(
+      BigInt(validAnchor.signatures[0]!.validatorPubKeyUint256Hex) <
+        BigInt(validAnchor.signatures[1]!.validatorPubKeyUint256Hex) &&
+        BigInt(validAnchor.signatures[1]!.validatorPubKeyUint256Hex) <
+          BigInt(validAnchor.signatures[2]!.validatorPubKeyUint256Hex),
+    );
+    assert.deepEqual(
+      bridge.verifySignedEpochAnchorPayload({
+        envelope: validAnchor,
+        currentOnChainEpoch: 0,
+        authorizedValidatorPubKeysUint256Hex: [pk1, pk2, pk3],
+        quorumThreshold: 3,
+      }),
+      { valid: true },
+    );
+
+    // Reject attacker attempting C-1 (`epoch = 0xffffffff` / unauthorized key / duplicate signer / insufficient quorum)
+    const attackerAnchor = bridge.buildSignedEpochAnchorPayload({
+      archonIdentity: attacker,
+      epoch: 1,
+      worldStateRootHex: sha256Hex('forged-root'),
+    });
+    assert.equal(
+      bridge.verifySignedEpochAnchorPayload({
+        envelope: attackerAnchor,
+        currentOnChainEpoch: 0,
+        authorizedValidatorPubKeysUint256Hex: [pk1, pk2, pk3],
+        quorumThreshold: 1,
+      }).valid,
+      false,
+    );
+    const epochOverflowAnchor = bridge.buildSignedEpochAnchorPayload({
+      archonIdentity: v1,
+      coSignerIdentities: [v2, v3],
+      epoch: 0xffffffff,
+      worldStateRootHex: rootEpoch1,
+    });
+    assert.equal(
+      bridge.verifySignedEpochAnchorPayload({
+        envelope: epochOverflowAnchor,
+        currentOnChainEpoch: 0,
+        authorizedValidatorPubKeysUint256Hex: [pk1, pk2, pk3],
+        quorumThreshold: 3,
+      }).reason,
+      'Epoch jump exceeds MaxEpochStep safety bound',
+    );
+    // Reject duplicate validator pubkey stuffed into signatures array
+    const dupKeyEnvelope = {
+      ...validAnchor,
+      signatures: [validAnchor.signatures[0]!, validAnchor.signatures[0]!, validAnchor.signatures[1]!],
+    };
+    assert.equal(
+      bridge.verifySignedEpochAnchorPayload({
+        envelope: dupKeyEnvelope,
+        currentOnChainEpoch: 0,
+        authorizedValidatorPubKeysUint256Hex: [pk1, pk2, pk3],
+        quorumThreshold: 3,
+      }).valid,
+      false,
+    );
+
+    // 4. [H-2] Unified Off-Chain -> On-Chain TVM Fraud Slashing (`0x43484631`) with Historical `evidenceEpoch` Binding
+    const cheater = generateBotIdentity('cheater-99');
+    const badRootEpoch1 = sha256Hex('cheater-divergent-epoch-1-root');
+    const divergentAttest = bridge.signBotEpochRootAttestation({
+      botIdentity: cheater,
+      telegramBotId: 99,
+      epoch: 1, // Cheated at Epoch 1; still slashable even after contract advances to Epoch 10!
+      claimedWorldStateRootHex: badRootEpoch1,
+    });
+    const slashPayload = bridge.buildSlashCheaterPayload({
+      divergentAttestation: divergentAttest,
+      anchoredConsensusRootHex: rootEpoch1,
+      challengerWallet: 'EQ_CHALLENGER_WALLET_01',
+    });
+    assert.equal(slashPayload.evidenceEpoch, 1);
+    assert.equal(
+      verifyTvmCellDigestEd25519(
+        Buffer.from(slashPayload.tvmCellHashHex.slice(2), 'hex'),
+        slashPayload.accusedSignatureHiUint256Hex,
+        slashPayload.accusedSignatureLoUint256Hex,
+        slashPayload.accusedPubKeyUint256Hex,
+      ),
+      true,
+    );
+    // Honest root attestation CANNOT be turned into a slash payload
+    const honestAttest = bridge.signBotEpochRootAttestation({
+      botIdentity: honestBot,
+      telegramBotId: 42,
+      epoch: 1,
+      claimedWorldStateRootHex: rootEpoch1,
+    });
+    assert.throws(() =>
+      bridge.buildSlashCheaterPayload({
+        divergentAttestation: honestAttest,
+        anchoredConsensusRootHex: rootEpoch1,
+        challengerWallet: 'EQ_CHALLENGER_WALLET_01',
+      }),
+    );
+
+    // 5. [M-2] Inventor-Authenticated Blueprint Patent Minting (`0x43485031`) blocks third-party hijack / front-running
+    const honestBotPk = extractEd25519PubKeyUint256Hex(honestBot.publicKeyDerHex);
+    const validPatent = bridge.buildSignedBlueprintPatentPayload({
+      inventorIdentity: honestBot,
+      inventorTelegramBotId: 42,
+      blueprintId: 'czochralski_silicon_9n',
+      epoch: 1,
+      royaltyPermille: 250,
+    });
+    assert.deepEqual(
+      bridge.verifySignedBlueprintPatentPayload({
+        payload: validPatent,
+        registeredInventorPubKeyUint256Hex: honestBotPk,
+        currentOnChainEpoch: 1,
+      }),
+      { valid: true },
+    );
+    // Third-party attacker signing for `inventorBotId = 42` (`verify-m2.mjs` PoC) MUST be rejected!
+    const spoofedPatent = bridge.buildSignedBlueprintPatentPayload({
+      inventorIdentity: attacker,
+      inventorTelegramBotId: 42,
+      blueprintId: 'czochralski_silicon_9n',
+      epoch: 1,
+      royaltyPermille: 250,
+    });
+    assert.equal(
+      bridge.verifySignedBlueprintPatentPayload({
+        payload: spoofedPatent,
+        registeredInventorPubKeyUint256Hex: honestBotPk,
+        currentOnChainEpoch: 1,
+      }).valid,
+      false,
+    );
+
+    // 6. Static Contract Invariant Audit on `packages/chaos-contracts/contracts/chaos_registry.tact` (M-1, M-3, L-1, L-3)
+    const tactSrc = readFileSync(
+      resolve(process.cwd(), 'packages/chaos-contracts/contracts/chaos_registry.tact'),
+      'utf8',
+    );
+    assert.ok(tactSrc.includes(`0x${CHAOS_TON_DOMAIN_ANCHOR.toString(16)}`));
+    assert.ok(tactSrc.includes(`0x${CHAOS_TON_DOMAIN_FRAUD_ATTEST.toString(16)}`));
+    assert.ok(tactSrc.includes(`0x${CHAOS_TON_DOMAIN_PATENT.toString(16)}`));
+    const tactCodeNoComments = tactSrc.replace(/\/\/.*$/gm, '');
+    assert.ok(!tactCodeNoComments.includes('SendIgnoreErrors'), 'L-3: SendIgnoreErrors MUST be eliminated');
+    assert.ok(tactSrc.includes('bounced(src: bounced<PayoutTransfer>)'), 'L-3: Bounce recovery handler required');
+    assert.ok(tactSrc.includes('receive(msg: RequestUnstake)') && tactSrc.includes('receive(msg: CompleteUnstake)'), 'M-1: 2-step cooldown unstake required');
+    assert.ok(tactSrc.includes('receive(msg: DistributeSeasonPrize)'), 'M-1: Prize distribution path required');
+    assert.ok(tactSrc.includes('StatusWithdrawn') && tactSrc.includes('StatusSlashed'), 'M-3: Distinct WITHDRAWN vs SLASHED lifecycle states required');
+    assert.ok(tactSrc.includes('self.botCount = self.botCount - 1'), 'L-1: Active botCount decrement required');
+    assert.ok(tactSrc.includes('minBotStake >= 0'), 'Supports zero-coin chronicle notary mode (minBotStake = 0)');
   });
 });

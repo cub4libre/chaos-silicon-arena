@@ -122,6 +122,8 @@ export async function runLiveSiliconArena(
   const tonBridge = new TonChainRegistryBridge({
     rpcUrl: cluster.tonRpcUrl,
     contractAddress: cluster.tonRegistryContractAddress,
+    seasonId: cluster.tonSeasonId,
+    strictOnChainStake: cluster.tonStrictStake,
   });
 
   if (recovered.corruptedLinesSkipped > 0) {
@@ -1197,12 +1199,12 @@ export async function runLiveSiliconArena(
               timestampMs: Date.now(),
             });
 
-            // 2. Build signed TON `ChaosRegistry.AnchorEpochState` payload!
+            // 2. Build BFT quorum-signed TON `ChaosRegistry.AnchorEpochState` TVM Cell payload!
             tonBridge.buildSignedEpochAnchorPayload({
               archonIdentity: aegis.identity,
+              coSignerIdentities: [...peers.values()].map((p) => p.identity),
               epoch: stateAfter.epoch,
               worldStateRootHex: rootAfter,
-              quorumSignatureCount: Math.max(3, archonCouncil.getAliveBotIds().length),
             });
 
             // 3. Pin silent `[CHAOS_BEACON_V1]` anchor directly onto Telegram Cloud!

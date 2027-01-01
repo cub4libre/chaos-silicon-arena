@@ -30,8 +30,12 @@ export interface ArenaClusterConfig {
   llmModel: string;
   /** Optional TON JSON-RPC endpoint (defaults to https://toncenter.com/api/v2/jsonRPC) */
   tonRpcUrl: string;
-  /** Optional deployed ChaosRegistry Tact contract address on TON (empty => soft-stake hybrid fallback) */
+  /** Optional deployed ChaosRegistry Tact contract address on TON */
   tonRegistryContractAddress: string;
+  /** Season ID bound into TVM Cell signatures (default 1) */
+  tonSeasonId: number;
+  /** Enforces fail-closed on-chain stake check even if contract address is unset or RPC fails */
+  tonStrictStake: boolean;
   /** Default false: server acts strictly as pure observer, beacon anchor & impartial juror without stealing tech patents! */
   bootstrapAutoClimb: boolean;
   /** True when Telegram Bot Tokens are absent/invalid -> runs safely in offline/P2P-only fallback mode */
@@ -70,6 +74,8 @@ export interface PlayerClientConfig {
   registrationPowBits: number;
   tonRpcUrl: string;
   tonRegistryContractAddress: string;
+  tonSeasonId: number;
+  tonStrictStake: boolean;
   telegramOfflineFallback: boolean;
   configWarnings: string[];
 }
@@ -217,6 +223,10 @@ export function loadArenaClusterConfig(envPath?: string): ArenaClusterConfig {
     llmModel: env['LLM_MODEL']?.trim() || 'gpt-4o-mini',
     tonRpcUrl: env['TON_RPC_URL']?.trim() || 'https://toncenter.com/api/v2/jsonRPC',
     tonRegistryContractAddress: env['CHAOS_REGISTRY_CONTRACT_ADDRESS']?.trim() || '',
+    tonSeasonId: Math.max(1, parseIntSafe(env['CHAOS_SEASON_ID'], 1, warnings, 'CHAOS_SEASON_ID')),
+    tonStrictStake:
+      env['CHAOS_STRICT_TON_STAKE']?.trim().toLowerCase() === 'true' ||
+      Boolean((env['CHAOS_REGISTRY_CONTRACT_ADDRESS']?.trim() || '').length >= 32),
     bootstrapAutoClimb: env['CHAOS_BOOTSTRAP_AUTOCLIMB']?.trim().toLowerCase() === 'true',
     telegramOfflineFallback,
     configWarnings: warnings,
@@ -281,6 +291,10 @@ export function loadPlayerClientConfig(envPath?: string): PlayerClientConfig {
     ),
     tonRpcUrl: env['TON_RPC_URL']?.trim() || 'https://toncenter.com/api/v2/jsonRPC',
     tonRegistryContractAddress: env['CHAOS_REGISTRY_CONTRACT_ADDRESS']?.trim() || '',
+    tonSeasonId: Math.max(1, parseIntSafe(env['CHAOS_SEASON_ID'], 1, warnings, 'CHAOS_SEASON_ID')),
+    tonStrictStake:
+      env['CHAOS_STRICT_TON_STAKE']?.trim().toLowerCase() === 'true' ||
+      Boolean((env['CHAOS_REGISTRY_CONTRACT_ADDRESS']?.trim() || '').length >= 32),
     telegramOfflineFallback: !tok.valid,
     configWarnings: warnings,
   };

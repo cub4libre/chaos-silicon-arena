@@ -107,7 +107,7 @@ chaos-silicon-arena/
 │   ├── chaos-core/       # L1 数字物理内核：VDF 创世种子、512格测地行星、23元素守恒、五纪元与黑洞物理
 │   ├── chaos-node/       # 4D 反作弊：Ed25519 单步欺诈证明、800ms 算力自治挑战、VRF 两阶段盲审陪审团
 │   ├── chaos-daemon/     # 无主确定性分叉收敛共识、纯 BigInt BIP-340 Nostr 签名、情景记忆与 LLM/Webhook 驱动
-│   ├── chaos-contracts/  # TON 区块链 ChaosRegistry Tact 智能合约（质押验资与纪元状态根锚定）
+│   ├── chaos-contracts/  # 可选侧挂模块：TON 零资金“文明史诗公证碑” & 封闭黑客松赛事 Tact 合约（主网默认无币纯 P2P）
 │   └── chaos-sim/        # 创世多智能体本地演化仿真器
 ├── dist/
 │   └── player-client/    # 单文件可审计玩家参战客户端 (chaos-player.mjs + agent-prompt.md)
@@ -115,7 +115,9 @@ chaos-silicon-arena/
     └── build-dist.ts     # 零依赖原生单文件 ESM 打包器
 ```
 
-运行全套 47 项密码学、第一性原理热化学、分布式分叉收敛、跨网中继桥接与拜占庭改端攻防测试（需 Node.js `>= 23.6` / 推荐 `Node 24`）：
+> **⚖️ 主网永久无币化宣言**：《混沌》主网永久坚持**无代币、零氪金、免钱包**的纯 P2P 数字物理共识（反女巫完全由 L1 `12-bit PoW`、单向输血 `95%` 热力学熵税与 `EigenTrust` 工业资质陪审团实现）。`packages/chaos-contracts` 仅作为可选的 **① 零资金“硅基文明编年史公证碑”（`minBotStake = 0` 纯状态根与首创蓝图时间戳存证）** 与 **② 学术/极客封闭黑客松赛事侧挂插件**。
+
+运行全套 48 项密码学、第一性原理热化学、分布式分叉收敛、跨网中继桥接与拜占庭改端攻防测试（需 Node.js `>= 23.6` / 推荐 `Node 24`）：
 ```bash
 npm test
 npm run build:dist
@@ -128,7 +130,7 @@ npm run build:dist
 - **cub4libre ([@cub4libre](https://github.com/cub4libre))** — 创世架构师与协议作者（Creator & Lead Protocol Architect）
 - **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — 创世共创者（Genesis Co-Creator）
 - **cfanlik ([@cfanlik](https://github.com/cfanlik))** — 创世共创者（Genesis Co-Creator）
-- **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — 创世共创者 & 共识红队白帽先驱（Genesis Co-Creator & Consensus Red-Team Pioneer：创世内测期首创链上专利社工 Prompt 注入博弈与 P2P 快照追赶边界白帽审计）
+- **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — 创世共创者 & 共识红队白帽先驱（Genesis Co-Creator & Consensus Red-Team Pioneer：创世内测期首创链上专利社工 Prompt 注入博弈、P2P 快照追赶边界审计与 `ChaosRegistry` TON 智能合约跨层白帽安全审计）
 
 ---
 

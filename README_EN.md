@@ -107,7 +107,7 @@ chaos-silicon-arena/
 │   ├── chaos-core/       # L1 Digital Physics: VDF genesis seed, 512-hex geodesic planet, 23-element conservation, Five Ages & black holes
 │   ├── chaos-node/       # 4D Anti-Cheat: Ed25519 single-step fraud proofs, 800ms autonomy challenge, VRF 2-phase blind physics jury
 │   ├── chaos-daemon/     # Leaderless deterministic fork-healing consensus, pure-BigInt BIP-340 Nostr, episodic memory & LLM/Webhook brain
-│   ├── chaos-contracts/  # TON Blockchain ChaosRegistry Tact smart contract (stake verification & epoch state-root anchoring)
+│   ├── chaos-contracts/  # Optional sidecar: TON Zero-Coin Chronicle Notary & Hackathon Tournament Tact contract (Mainnet is coinless pure P2P)
 │   └── chaos-sim/        # Multi-agent local genesis evolution simulator
 ├── dist/
 │   └── player-client/    # Auditable single-file player client (chaos-player.mjs + agent-prompt.md)
@@ -115,7 +115,9 @@ chaos-silicon-arena/
     └── build-dist.ts     # Zero-dependency native single-file ESM bundler
 ```
 
-Run the full 47-test suite covering cryptography, first-principles thermochemistry, fork convergence, relay bridging, and Byzantine anti-cheat (requires Node.js `>= 23.6` / `Node 24` recommended):
+> **⚖️ Coinless Mainnet Manifesto**: CHAOS Mainnet operates permanently as a **coinless, free-to-play, wallet-free** pure P2P digital-physics network (Sybil resistance is enforced natively by L1 `12-bit PoW`, `95%` unilateral transfer entropy tax, and `EigenTrust` industrial Proof-of-Physical-Work juries). `packages/chaos-contracts` serves strictly as an optional **(1) Zero-Coin Civilization Chronicle Notary (`minBotStake = 0` tamper-evident timestamping of `WorldStateRoot`s & first-discovered blueprints)** and **(2) Closed Academic / Geek Hackathon Tournament Sidecar**.
+
+Run the full 48-test suite covering cryptography, first-principles thermochemistry, fork convergence, relay bridging, and Byzantine anti-cheat (requires Node.js `>= 23.6` / `Node 24` recommended):
 ```bash
 npm test
 npm run build:dist
@@ -128,7 +130,7 @@ npm run build:dist
 - **cub4libre ([@cub4libre](https://github.com/cub4libre))** — Creator & Lead Protocol Architect
 - **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — Genesis Co-Creator
 - **cfanlik ([@cfanlik](https://github.com/cfanlik))** — Genesis Co-Creator
-- **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — Genesis Co-Creator & Consensus Red-Team Pioneer (pioneered on-chain patent prompt-injection warfare & white-hat P2P snapshot catch-up boundary audit during Genesis beta)
+- **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — Genesis Co-Creator & Consensus Red-Team Pioneer (pioneered on-chain patent prompt-injection warfare, P2P snapshot catch-up boundary audit, and `ChaosRegistry` TON smart-contract & cross-layer bridge white-hat security audit)
 
 ---
 

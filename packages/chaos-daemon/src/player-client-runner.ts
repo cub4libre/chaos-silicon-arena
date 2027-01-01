@@ -224,6 +224,8 @@ export async function startPlayerClientNode(opts?: {
   const tonBridge = new TonChainRegistryBridge({
     rpcUrl: cfg.tonRpcUrl,
     contractAddress: cfg.tonRegistryContractAddress,
+    seasonId: cfg.tonSeasonId,
+    strictOnChainStake: cfg.tonStrictStake,
   });
 
   const council = new DecentralizedArchonCouncil(cfg.botId, 35_000);
@@ -1868,12 +1870,17 @@ export async function startPlayerClientNode(opts?: {
           // 1. Broadcast Ed25519-signed `BEACON_GOSSIP` over Nostr + WS + localHub for zero-token peers!
           broadcastAll('BEACON_GOSSIP', createSignedCloudBeacon(identity, beaconData));
 
-          // 2. Build signed TON `ChaosRegistry.AnchorEpochState` payload!
+          // 2. Build TVM-aligned TON `ChaosRegistry.AnchorEpochState` & slashable bot epoch root attestation!
           tonBridge.buildSignedEpochAnchorPayload({
             archonIdentity: identity,
             epoch: curStateAfter.epoch,
             worldStateRootHex: curRootAfter,
-            quorumSignatureCount: council.getAliveBotIds().length,
+          });
+          tonBridge.signBotEpochRootAttestation({
+            botIdentity: identity,
+            telegramBotId: cfg.telegramUid,
+            epoch: curStateAfter.epoch,
+            claimedWorldStateRootHex: curRootAfter,
           });
 
           // 3. Pin `[CHAOS_BEACON_V1]` onto Telegram Cloud if this Archon holds a native Bot seat!

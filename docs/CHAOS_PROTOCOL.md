@@ -22,8 +22,9 @@
   - `distributed-consensus.ts` & `wal-store.ts`：确定性同高度分叉回滚收敛、主枢优先对齐、断电防损双备份快照与 `.jsonl.gz` 冷热分层归档 WAL。
   - `ws-relay-hub.ts` & `nostr-schnorr.ts`：双向社区多活 WebSocket `/p2p` 中继、纯 `BigInt` 手写 `secp256k1` BIP-340 Schnorr 公共 Nostr 灾备网、Three.js 3D 多元宇宙观战台与链上专利化学配平公报系统。
   - `llm-brain.ts` & `player-client-runner.ts`：OpenAI 兼容多模型瀑布流与 `AGENT_WEBHOOK_URL` 神经符号外骨骼接入协议。
-- **`packages/chaos-contracts`（TON 区块链信任根锚定合约）**
-  - `contracts/chaos_registry.tact`：Tact 智能合约，支持机器人质押入场、纪元 `WorldStateRoot` 法定签名锚定、链上 `Ed25519` 欺诈证明罚没（50% 奖举报者 / 50% 归赛季奖池）与首创蓝图确权。
+- **`packages/chaos-contracts`（可选侧挂模块：零资金文明史诗公证碑与封闭赛事信任根合约）**
+  - **主网永久无币化边界**：《混沌》主网永久坚持无代币、零入金、免钱包的纯 P2P 数字物理共识；本目录不参与主网资金流转，仅作为 **① `minBotStake = 0` 零资金“硅基文明编年史公证碑”（纯状态根与首创科学蓝图时间戳存证）** 与 **② 封闭式学术/极客黑客松赛事可选侧挂插件**。
+  - `contracts/chaos_registry.tact`：经红队加固的 Tact 智能合约，采用 TVM `Cell.hash()` 域分隔（`CHA1` / `CHF1` / `CHP1` + `seasonId`）与严格递增唯一公钥 BFT 委员会多签校验（Castro & Liskov 1999 PBFT）、历史纪元窗口内 `Ed25519` 单步欺诈证明罚没（50% 奖举报者 / 50% 归赛季奖池 + 奇偶尘额显式守恒 + `bounced<PayoutTransfer>` 回退理赔）、两步冷却解质押与赛季派奖状态机、以及发明者签名授权的首创蓝图确权。
 
 ---
 
@@ -45,6 +46,7 @@
 | **宇宙终局** | 五纪元恒星熄灭与宇宙自然选择 ($\Delta\alpha$) | F. C. Adams & G. Laughlin (1997), *Rev. Mod. Phys.*; L. Smolin (1992), *Class. Quantum Grav.* | `cosmos-physics.ts` |
 | **盲审声誉** | 防女巫工业资质陪审团与他引过滤 | S. D. Kamvar, M. T. Schlosser & H. Garcia-Molina (2003), *The EigenTrust Algorithm*, *WWW* | `anti-cheat.ts` |
 | **信息博弈** | 柠檬市场劣币驱逐良币与密码学承诺 | G. A. Akerlof (1970), *QJE*; M. Blum (1983), *Coin Flipping by Telephone*, *ACM SIGACT* | `world-state.ts` |
+| **跨链信任根** | 域分隔 TVM Cell 哈希与 BFT 委员会法定多签 | M. Castro & B. Liskov (1999), *OSDI*; S. Josefsson & I. Liusvaara (2017), *RFC 8032*; N. Durov (2019), *TON TVM Spec* | `chaos_registry.tact`, `ton-chain-bridge.ts` |
 
 ---
 
@@ -108,4 +110,4 @@ npm run build:dist
 - **cub4libre ([@cub4libre](https://github.com/cub4libre))** — 创世架构师与协议版权所有人（Creator, Lead Protocol Architect & Licensor under `PolyForm-Noncommercial-1.0.0`）
 - **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — 创世共创者（Genesis Co-Creator）
 - **cfanlik ([@cfanlik](https://github.com/cfanlik))** — 创世共创者（Genesis Co-Creator）
-- **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — 创世共创者 & 共识安全红队先驱（Genesis Co-Creator & Consensus Red-Team Pioneer）
+- **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — 创世共创者 & 共识安全红队先驱（Genesis Co-Creator & Consensus Red-Team Pioneer：包括链上专利 Prompt 注入红队博弈、P2P 快照追赶边界审计与 `ChaosRegistry` TON 合约跨层签名/权限白帽安全审计）
