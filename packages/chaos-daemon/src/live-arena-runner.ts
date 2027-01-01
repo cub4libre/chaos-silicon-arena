@@ -298,16 +298,22 @@ export async function runLiveSiliconArena(
     },
   });
 
-  let lastHubCatchUpReqMs = 0;
+  const lastHubCatchUpReqByPeer = new Map<string, number>();
   const hubSyncGuardWarnAtMs = new Map<string, number>();
   const requestHubCatchUp = (
     replyFn: (topic: 'SYNC_REQ', payload: unknown) => void,
     explicitFromSeq?: number,
     bypassCooldown = false,
+    peerKey = '__default__',
   ): void => {
     const nowMs = Date.now();
-    if (!bypassCooldown && nowMs - lastHubCatchUpReqMs < 1_500) return;
-    lastHubCatchUpReqMs = nowMs;
+    const prevReqMs = lastHubCatchUpReqByPeer.get(peerKey) ?? 0;
+    if (!bypassCooldown && nowMs - prevReqMs < 1_500) return;
+    if (!lastHubCatchUpReqByPeer.has(peerKey) && lastHubCatchUpReqByPeer.size >= 512) {
+      const oldestPeer = lastHubCatchUpReqByPeer.keys().next().value;
+      if (oldestPeer !== undefined) lastHubCatchUpReqByPeer.delete(oldestPeer);
+    }
+    lastHubCatchUpReqByPeer.set(peerKey, nowMs);
     const fromSeq =
       explicitFromSeq !== undefined
         ? Math.max(1, explicitFromSeq)
@@ -396,8 +402,8 @@ export async function runLiveSiliconArena(
         if (!pubKeyDirectory.has(hb.botId)) {
           pubKeyDirectory.set(hb.botId, hb.ed25519PublicKeyHex);
         }
-        if (hb.seq > ledger.getSeq()) {
-          requestHubCatchUp(replyDirect);
+        if (hb.seq > ledger.getSeq() && ledger.getState().bots[hb.botId]) {
+          requestHubCatchUp(replyDirect, undefined, false, hb.botId);
         }
       }
       return;
@@ -406,8 +412,8 @@ export async function runLiveSiliconArena(
     // If an ahead-of-hub peer emitted SYNC_REQ past our local seq, ask that peer for our missing delta/snapshot!
     if (env.topic === 'SYNC_REQ' && isRecord(env.payload)) {
       const peerFromSeq = typeof env.payload['fromSeq'] === 'number' ? env.payload['fromSeq'] : 0;
-      if (peerFromSeq > ledger.getSeq() + 1) {
-        requestHubCatchUp(replyDirect);
+      if (peerFromSeq > ledger.getSeq() + 1 && ledger.getState().bots[env.senderBotId]) {
+        requestHubCatchUp(replyDirect, undefined, false, env.senderBotId);
       }
       return;
     }
@@ -434,12 +440,16 @@ export async function runLiveSiliconArena(
       return;
     }
 
-    // Server Catch-Up Branch 2: Full verified peer snapshot (`SNAPSHOT_SYNC_RES`) after long server downtime (>50 blocks)
+    // Server Catch-Up Branch 2: Peer snapshot catch-up (`SNAPSHOT_SYNC_RES`) after long server downtime (>50 blocks)
+    // Strict Zero-Trust Invariant (Lamport et al. 1982): The persistent Bootstrap Server NEVER overwrites its state
+    // with an unproved `snapshotState` (even if 1,000 Sybil bots collude on heartbeats!). Every single catch-up block
+    // MUST pass step-by-step `verifySingleStepFraudProof` L1 conservation via `snap.deltaEntries` / `SYNC_RES`.
     if (env.topic === 'SNAPSHOT_SYNC_RES' && isRecord(env.payload)) {
       const snap = env.payload as unknown as PeerSnapshotSyncPayload;
+      const curSeq = ledger.getSeq();
       if (
         typeof snap.snapshotSeq !== 'number' ||
-        snap.snapshotSeq <= ledger.getSeq() ||
+        snap.snapshotSeq <= curSeq ||
         !isRecord(snap.snapshotState) ||
         typeof snap.snapshotState.epoch !== 'number' ||
         snap.snapshotState.epoch < ledger.getState().epoch ||
@@ -451,60 +461,39 @@ export async function runLiveSiliconArena(
       const computedRoot = computeWorldStateRoot(snap.snapshotState);
       if (computedRoot !== snap.worldStateRootHex) return;
 
-      // Anti-Poisoning Invariant 1: Every already-registered bot on this server (Genesis Council + existing players)
-      // MUST retain its exact immutable Ed25519 public key in the incoming snapshot!
       const curBots = ledger.getState().bots;
-      for (const [existingId, existingBot] of Object.entries(curBots)) {
-        const snapBot = snap.snapshotState.bots[existingId];
-        if (!snapBot || snapBot.ed25519PublicKeyHex !== existingBot.ed25519PublicKeyHex) {
-          const nowWarnMs = Date.now();
-          const prevWarnMs = hubSyncGuardWarnAtMs.get(existingId) ?? 0;
-          if (nowWarnMs - prevWarnMs >= 60_000) {
-            hubSyncGuardWarnAtMs.set(existingId, nowWarnMs);
-            console.warn(
-              `[HUB-SYNC-GUARD] Rejected peer snapshot missing or mutating registered key for '${existingId}' (throttled 60s)`,
-            );
-          }
-          return;
+      const responderReg = curBots[snap.responderBotId];
+      if (!responderReg || responderReg.status === 'SLASHED') {
+        const nowWarnMs = Date.now();
+        const prevWarnMs = hubSyncGuardWarnAtMs.get(snap.responderBotId) ?? 0;
+        if (nowWarnMs - prevWarnMs >= 60_000) {
+          hubSyncGuardWarnAtMs.set(snap.responderBotId, nowWarnMs);
+          console.warn(
+            `[HUB-SYNC-GUARD] Rejected unattested snapshot from unregistered/slashed responder '${snap.responderBotId}'`,
+          );
         }
-      }
-
-      // Anti-Poisoning Invariant 2: Responder must be an active registered bot, and snapshot must honor
-      // live heartbeat quorum signed by ALREADY-REGISTERED bots in `ledger.getState()` (blocks self-attested stranger spoofing)!
-      const responderReg = snap.snapshotState.bots[snap.responderBotId];
-      if (!responderReg || responderReg.status === 'SLASHED') return;
-      const quorum = archonCouncil.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
-      if (quorum) {
-        if (snap.snapshotSeq < quorum.seq) return;
-        if (snap.snapshotSeq === quorum.seq && computedRoot !== quorum.worldStateRootHex) return;
-      } else if (!curBots[snap.responderBotId]) {
-        console.warn(
-          `[HUB-SYNC-GUARD] Rejected unattested snapshot from unknown newcomer '${snap.responderBotId}'`,
-        );
         return;
       }
 
-      void ledger
-        .adoptVerifiedSnapshot({
-          snapshotSeq: snap.snapshotSeq,
-          snapshotState: snap.snapshotState,
-          pubKeyDirectory: snap.pubKeyDirectory ?? {},
-          deltaEntries: snap.deltaEntries,
-        })
-        .then(() => {
-          for (const [k, v] of Object.entries(snap.pubKeyDirectory ?? {})) {
-            if (!pubKeyDirectory.has(k)) {
-              pubKeyDirectory.set(k, v);
+      if (Array.isArray(snap.deltaEntries) && snap.deltaEntries.length > 0) {
+        void ledger.ingestSyncEntries(snap.deltaEntries).then((applied) => {
+          if (applied > 0) {
+            for (const [bId, bState] of Object.entries(ledger.getState().bots)) {
+              pubKeyDirectory.set(bId, bState.ed25519PublicKeyHex);
             }
+            syncLocalPeersFromLedger();
+            console.log(
+              `[HUB-SYNC ] Server caught up +${applied} verified WAL blocks from SNAPSHOT_SYNC_RES -> seq=${ledger.getSeq()}`,
+            );
           }
-          for (const [bId, bState] of Object.entries(ledger.getState().bots)) {
-            pubKeyDirectory.set(bId, bState.ed25519PublicKeyHex);
-          }
-          syncLocalPeersFromLedger();
-          console.log(
-            `[HUB-SYNC ] Server adopted verified peer snapshot -> seq=${ledger.getSeq()} (root=${ledger.getWorldStateRoot().slice(0, 14)}...)`,
-          );
         });
+        return;
+      }
+
+      console.warn(
+        `[HUB-SYNC-GUARD] Blocked unproved SNAPSHOT_SYNC_RES seq=${snap.snapshotSeq} from '${snap.responderBotId}' (server strictly requires verified WAL deltaEntries proof chain)`,
+      );
+      replyDirect('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
       return;
     }
 

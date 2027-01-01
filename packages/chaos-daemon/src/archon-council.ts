@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sha256Hex } from '../../chaos-core/src/index.ts';
+import { isIndustrializedJurorBot, sha256Hex } from '../../chaos-core/src/index.ts';
 import type { WorldState } from '../../chaos-core/src/index.ts';
 import {
   generateBotIdentity,
@@ -424,11 +424,20 @@ export class DecentralizedArchonCouncil {
   getQuorumTrustedStateRoot(
     nowMs = Date.now(),
     knownWorldState?: WorldState,
-  ): { seq: number; worldStateRootHex: string } | null {
+  ): {
+    seq: number;
+    worldStateRootHex: string;
+    count: number;
+    eligibleRegisteredCount: number;
+  } | null {
     this.pruneExpiredPeers(nowMs);
     const hasKnownBots =
       knownWorldState !== undefined && Object.keys(knownWorldState.bots).length > 0;
+    const hasIndustrialBotsOnChain =
+      hasKnownBots &&
+      Object.values(knownWorldState!.bots).some((b) => isIndustrializedJurorBot(b));
     const counts = new Map<string, { count: number; seq: number; root: string }>();
+    let eligibleRegisteredCount = 0;
     for (const { hb } of this.livePeers.values()) {
       if (hb.botId === this.selfBotId) continue;
       if (hasKnownBots) {
@@ -436,7 +445,16 @@ export class DecentralizedArchonCouncil {
         if (!reg || reg.status === 'SLASHED' || reg.ed25519PublicKeyHex !== hb.ed25519PublicKeyHex) {
           continue;
         }
+        // EigenTrust PoPW Sybil Filter (Kamvar et al., WWW 2003): freshly spawned 950K campfire Sybils carry 0 quorum weight
+        if (
+          hasIndustrialBotsOnChain &&
+          !isIndustrializedJurorBot(reg) &&
+          (reg.locationCommitEpoch ?? 0) > 0
+        ) {
+          continue;
+        }
       }
+      eligibleRegisteredCount += 1;
       const key = `${hb.seq}:${hb.worldStateRootHex}`;
       const prev = counts.get(key);
       if (prev) {
@@ -451,7 +469,14 @@ export class DecentralizedArchonCouncil {
         best = item;
       }
     }
-    return best ? { seq: best.seq, worldStateRootHex: best.root } : null;
+    return best
+      ? {
+          seq: best.seq,
+          worldStateRootHex: best.root,
+          count: best.count,
+          eligibleRegisteredCount,
+        }
+      : null;
   }
 
   /**

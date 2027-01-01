@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T08:25:14.516Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T10:49:05.388Z
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * Required Notice: Copyright (c) 2026-2027 cub4libre (https://github.com/cub4libre/chaos-silicon-arena)
  * Noncommercial / Personal / Research / Free Community Relay use permitted; commercial use requires written license.
@@ -7156,6 +7156,80 @@ class CrashSafeWalStore {
 
     return retained;
   }
+
+  /**
+   * Reads historical verified `WalEntry` records starting at `fromSeq` across compressed `.jsonl.gz` archives
+   * and active `ledger.wal.jsonl` (up to `maxEntries`), enabling zero-trust `verifySingleStepFraudProof`
+   * transition chains during server downtime catch-up without trusting unproved full-state snapshots.
+   */
+  readHistoricalEntriesFromSeq(fromSeq        , maxEntries = 1_500)             {
+    if (this.degradedMemoryOnly || !Number.isInteger(fromSeq) || fromSeq < 1 || maxEntries < 1) {
+      return [];
+    }
+    const bySeq = new Map                  ();
+    const collectLines = (rawText        )       => {
+      for (const line of rawText.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const parsed = safeJsonParse          (trimmed, 524_288);
+        if (!parsed.ok || !isRecord(parsed.value)) continue;
+        const entry = parsed.value;
+        if (
+          typeof entry.seq === 'number' &&
+          Number.isInteger(entry.seq) &&
+          entry.seq >= fromSeq &&
+          isRecord(entry.transition)
+        ) {
+          bySeq.set(entry.seq, entry);
+        }
+      }
+    };
+
+    try {
+      if (existsSync(this.archiveDir)) {
+        const archives = readdirSync(this.archiveDir)
+          .filter((f) => f.endsWith('.jsonl.gz'))
+          .sort();
+        for (const file of archives) {
+          const m = file.match(/^wal_(\d+)_(\d+)\.jsonl\.gz$/);
+          if (m) {
+            const endSeq = Number(m[2]);
+            if (Number.isFinite(endSeq) && endSeq < fromSeq) {
+              continue;
+            }
+          }
+          try {
+            const raw = gunzipSync(readFileSync(join(this.archiveDir, file))).toString('utf8');
+            collectLines(raw);
+          } catch {
+            // Skip unreadable archive segment safely
+          }
+        }
+      }
+    } catch {
+      // Ignore archive directory scan errors
+    }
+
+    try {
+      if (existsSync(this.walPath)) {
+        collectLines(readFileSync(this.walPath, 'utf8'));
+      }
+    } catch {
+      // Ignore active WAL read errors
+    }
+
+    const sorted = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    const contiguous             = [];
+    let expected = fromSeq;
+    for (const item of sorted) {
+      if (item.seq < expected) continue;
+      if (item.seq !== expected) break;
+      contiguous.push(item);
+      expected += 1;
+      if (contiguous.length >= maxEntries) break;
+    }
+    return contiguous;
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -7574,11 +7648,20 @@ class DecentralizedArchonCouncil {
   getQuorumTrustedStateRoot(
     nowMs = Date.now(),
     knownWorldState             ,
-  )                                                    {
+  )   
+                
+                              
+                  
+                                    
+           {
     this.pruneExpiredPeers(nowMs);
     const hasKnownBots =
       knownWorldState !== undefined && Object.keys(knownWorldState.bots).length > 0;
+    const hasIndustrialBotsOnChain =
+      hasKnownBots &&
+      Object.values(knownWorldState .bots).some((b) => isIndustrializedJurorBot(b));
     const counts = new Map                                                      ();
+    let eligibleRegisteredCount = 0;
     for (const { hb } of this.livePeers.values()) {
       if (hb.botId === this.selfBotId) continue;
       if (hasKnownBots) {
@@ -7586,7 +7669,16 @@ class DecentralizedArchonCouncil {
         if (!reg || reg.status === 'SLASHED' || reg.ed25519PublicKeyHex !== hb.ed25519PublicKeyHex) {
           continue;
         }
+        // EigenTrust PoPW Sybil Filter (Kamvar et al., WWW 2003): freshly spawned 950K campfire Sybils carry 0 quorum weight
+        if (
+          hasIndustrialBotsOnChain &&
+          !isIndustrializedJurorBot(reg) &&
+          (reg.locationCommitEpoch ?? 0) > 0
+        ) {
+          continue;
+        }
       }
+      eligibleRegisteredCount += 1;
       const key = `${hb.seq}:${hb.worldStateRootHex}`;
       const prev = counts.get(key);
       if (prev) {
@@ -7601,7 +7693,14 @@ class DecentralizedArchonCouncil {
         best = item;
       }
     }
-    return best ? { seq: best.seq, worldStateRootHex: best.root } : null;
+    return best
+      ? {
+          seq: best.seq,
+          worldStateRootHex: best.root,
+          count: best.count,
+          eligibleRegisteredCount,
+        }
+      : null;
   }
 
   /**
@@ -10566,6 +10665,7 @@ class TelegramBotClient {
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_GOSSIP_BYTES = 262_144; // 256 KB anti-DoS cap for regular P2P broadcasts
 const MAX_WS_SYNC_BYTES = 16 * 1024 * 1024; // 16 MB ceiling exclusively for SNAPSHOT_SYNC_RES / SYNC_RES
+const RESERVED_HUB_SYSTEM_IDS = new Set(['hub-sync', 'hub-council']);
 
 function hasSyncTopicPrefix(bufOrStr                 )          {
   const head =
@@ -11954,6 +12054,20 @@ class UnifiedRelayAndObservatoryHub {
 
     const env = validateGossipEnvelope(parsed.value);
     if (!env) return;
+    // Block external clients from impersonating reserved Hub system identities (`hub-sync` / `hub-council`)!
+    if (RESERVED_HUB_SYSTEM_IDS.has(env.senderBotId)) {
+      return;
+    }
+    if (
+      env.topic === 'SNAPSHOT_SYNC_RES' &&
+      env.payload &&
+      typeof env.payload === 'object' &&
+      RESERVED_HUB_SYSTEM_IDS.has(
+        String((env.payload                           )['responderBotId'] ?? ''),
+      )
+    ) {
+      return;
+    }
     if (
       rawByteLen > MAX_WS_GOSSIP_BYTES &&
       env.topic !== 'SNAPSHOT_SYNC_RES' &&
@@ -12058,14 +12172,17 @@ class UnifiedRelayAndObservatoryHub {
     }
 
     // Fan-out gossip to all other connected WebSocket peers
-    const frame = encodeWsTextFrame(JSON.stringify(env));
-    for (const [peerId, peer] of this.clients) {
-      if (peerId === conn.id) continue;
-      try {
-        peer.socket.write(frame);
-      } catch {
-        peer.socket.destroy();
-        this.clients.delete(peerId);
+    // (Never fan-out unverified client SNAPSHOT_SYNC_RES payloads — blocks 1.6MB amplification & legacy-client poisoning!)
+    if (env.topic !== 'SNAPSHOT_SYNC_RES') {
+      const frame = encodeWsTextFrame(JSON.stringify(env));
+      for (const [peerId, peer] of this.clients) {
+        if (peerId === conn.id) continue;
+        try {
+          peer.socket.write(frame);
+        } catch {
+          peer.socket.destroy();
+          this.clients.delete(peerId);
+        }
       }
     }
 
@@ -16018,7 +16135,18 @@ async function startPlayerClientNode(opts
           ) {
             return;
           }
-          if (!trustedBeaconAnchor || signed.beacon.seq > trustedBeaconAnchor.seq) {
+          // Never allow a single peer's uncorroborated P2P BEACON_GOSSIP (`seq=999999`) to poison `trustedBeaconAnchor`!
+          // Require live multi-peer EigenTrust heartbeat quorum agreement on the exact `(seq, worldStateRootHex)`.
+          const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
+          const corroboratedByQuorum =
+            quorum !== null &&
+            quorum.count >= 2 &&
+            quorum.seq === signed.beacon.seq &&
+            quorum.worldStateRootHex === signed.beacon.worldStateRootHex;
+          if (
+            corroboratedByQuorum &&
+            (!trustedBeaconAnchor || signed.beacon.seq > trustedBeaconAnchor.seq)
+          ) {
             trustedBeaconAnchor = {
               seq: signed.beacon.seq,
               worldStateRootHex: signed.beacon.worldStateRootHex,
@@ -16065,13 +16193,23 @@ async function startPlayerClientNode(opts
           (isDirectHubCatchUpReq && currentSeq - fromSeq >= 50) ||
           currentSeq - fromSeq > 1_500)
       ) {
+        const gapLen = currentSeq - fromSeq + 1;
+        let proofChain             = [];
+        if (fromSeq <= currentSeq && gapLen <= 1_500) {
+          const inMem = ledger.getWalEntries(fromSeq);
+          if (inMem.length > 0 && inMem[0] .seq === fromSeq) {
+            proofChain = inMem;
+          } else {
+            proofChain = wal.readHistoricalEntriesFromSeq(fromSeq, 1_500);
+          }
+        }
         const snapPayload                          = {
           responderBotId: cfg.botId,
           snapshotSeq: currentSeq,
           worldStateRootHex: currentRoot,
           snapshotState: currentState,
           pubKeyDirectory: Object.fromEntries(pubKeys.entries()),
-          deltaEntries: [],
+          deltaEntries: proofChain,
         };
         p2p.broadcast('SNAPSHOT_SYNC_RES', snapPayload);
       } else if (currentSeq >= fromSeq) {
@@ -16119,36 +16257,41 @@ async function startPlayerClientNode(opts
         return;
       }
 
-      const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
-      const trustedAnchor =
-        quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
-          ? quorum
-          : trustedBeaconAnchor;
+      // Non-Hub P2P/Nostr Peer Snapshot Defense: NEVER allow a single registered peer to overwrite an active ledger
+      // with an unproved `snapshotSeq > trustedAnchor.seq`! Verify `deltaEntries` via fraud proof or require exact quorum!
+      if (!isAuthoritativeHubSync) {
+        if (
+          ledger.getSeq() > 0 &&
+          Array.isArray(snap.deltaEntries) &&
+          snap.deltaEntries.length > 0
+        ) {
+          initialSyncCompleted = true;
+          void ledger.ingestSyncEntries(snap.deltaEntries);
+          return;
+        }
 
-      if (trustedAnchor) {
-        if (snap.snapshotSeq < trustedAnchor.seq) {
+        const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
+        const trustedAnchor =
+          quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
+            ? quorum
+            : trustedBeaconAnchor;
+
+        if (trustedAnchor) {
+          if (
+            snap.snapshotSeq !== trustedAnchor.seq ||
+            computedRoot !== trustedAnchor.worldStateRootHex
+          ) {
+            console.warn(
+              `[SYNC-GUARD] Rejected unproved peer snapshot seq=${snap.snapshotSeq} != anchor seq=${trustedAnchor.seq}`,
+            );
+            return;
+          }
+        } else if (ledger.getSeq() > 0) {
+          // Already initialized node with no quorum/beacon attestation for this unproved jump -> reject & request WAL!
           console.warn(
-            `[SYNC-GUARD] Rejected stale peer snapshot seq=${snap.snapshotSeq} < anchor=${trustedAnchor.seq}`,
+            `[SYNC-GUARD] Rejected unattested peer snapshot seq=${snap.snapshotSeq} from '${snap.responderBotId}' (requesting verified WAL)`,
           );
-          return;
-        }
-        if (
-          snap.snapshotSeq === trustedAnchor.seq &&
-          computedRoot !== trustedAnchor.worldStateRootHex
-        ) {
-          console.warn(
-            `[SYNC-GUARD] Rejected unverified peer snapshot root ${computedRoot.slice(0, 14)}...`,
-          );
-          return;
-        }
-        if (
-          snap.snapshotSeq > trustedAnchor.seq &&
-          p2p.currentMode !== 'PRIMARY_HUB' &&
-          !pubKeys.has(snap.responderBotId)
-        ) {
-          console.warn(
-            `[SYNC-GUARD] Rejected unauthenticated ahead-of-beacon Nostr snapshot from '${snap.responderBotId}'`,
-          );
+          p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
           return;
         }
       }
@@ -16454,11 +16597,12 @@ async function startPlayerClientNode(opts
         }
 
         // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly over cross-border WAN links!)
-        const allowPrimaryForkRealign =
+        const isAuthoritativePrimaryHttpOrigin =
           p2p.currentMode === 'PRIMARY_HUB' &&
           primaryOrigin !== null &&
-          origin === primaryOrigin &&
-          ledger.getUnresolvedForkCount() >= 3;
+          origin === primaryOrigin;
+        const allowPrimaryForkRealign =
+          isAuthoritativePrimaryHttpOrigin && ledger.getUnresolvedForkCount() >= 3;
         const snapResp = await fetch(`${origin}/api/snapshot`, {
           headers: { 'Accept-Encoding': 'gzip, deflate' },
           signal: AbortSignal.timeout(25_000),
@@ -16512,20 +16656,21 @@ async function startPlayerClientNode(opts
         }
         if (keyMismatch) continue;
 
-        if (!allowPrimaryForkRealign) {
+        if (!isAuthoritativePrimaryHttpOrigin) {
           const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
           const trustedAnchor =
             quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
               ? quorum
               : trustedBeaconAnchor;
           if (trustedAnchor) {
-            if (snapJson.snapshotSeq < trustedAnchor.seq) continue;
             if (
-              snapJson.snapshotSeq === trustedAnchor.seq &&
+              snapJson.snapshotSeq !== trustedAnchor.seq ||
               computedRoot !== trustedAnchor.worldStateRootHex
             ) {
               continue;
             }
+          } else if (ledger.getSeq() > 0) {
+            continue;
           }
         }
 

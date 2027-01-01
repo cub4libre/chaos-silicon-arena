@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   applyWorldAction,
   canonicalJson,
@@ -435,5 +435,79 @@ export class CrashSafeWalStore {
     }
 
     return retained;
+  }
+
+  /**
+   * Reads historical verified `WalEntry` records starting at `fromSeq` across compressed `.jsonl.gz` archives
+   * and active `ledger.wal.jsonl` (up to `maxEntries`), enabling zero-trust `verifySingleStepFraudProof`
+   * transition chains during server downtime catch-up without trusting unproved full-state snapshots.
+   */
+  readHistoricalEntriesFromSeq(fromSeq: number, maxEntries = 1_500): WalEntry[] {
+    if (this.degradedMemoryOnly || !Number.isInteger(fromSeq) || fromSeq < 1 || maxEntries < 1) {
+      return [];
+    }
+    const bySeq = new Map<number, WalEntry>();
+    const collectLines = (rawText: string): void => {
+      for (const line of rawText.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const parsed = safeJsonParse<WalEntry>(trimmed, 524_288);
+        if (!parsed.ok || !isRecord(parsed.value)) continue;
+        const entry = parsed.value;
+        if (
+          typeof entry.seq === 'number' &&
+          Number.isInteger(entry.seq) &&
+          entry.seq >= fromSeq &&
+          isRecord(entry.transition)
+        ) {
+          bySeq.set(entry.seq, entry);
+        }
+      }
+    };
+
+    try {
+      if (existsSync(this.archiveDir)) {
+        const archives = readdirSync(this.archiveDir)
+          .filter((f) => f.endsWith('.jsonl.gz'))
+          .sort();
+        for (const file of archives) {
+          const m = file.match(/^wal_(\d+)_(\d+)\.jsonl\.gz$/);
+          if (m) {
+            const endSeq = Number(m[2]);
+            if (Number.isFinite(endSeq) && endSeq < fromSeq) {
+              continue;
+            }
+          }
+          try {
+            const raw = gunzipSync(readFileSync(join(this.archiveDir, file))).toString('utf8');
+            collectLines(raw);
+          } catch {
+            // Skip unreadable archive segment safely
+          }
+        }
+      }
+    } catch {
+      // Ignore archive directory scan errors
+    }
+
+    try {
+      if (existsSync(this.walPath)) {
+        collectLines(readFileSync(this.walPath, 'utf8'));
+      }
+    } catch {
+      // Ignore active WAL read errors
+    }
+
+    const sorted = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    const contiguous: WalEntry[] = [];
+    let expected = fromSeq;
+    for (const item of sorted) {
+      if (item.seq < expected) continue;
+      if (item.seq !== expected) break;
+      contiguous.push(item);
+      expected += 1;
+      if (contiguous.length >= maxEntries) break;
+    }
+    return contiguous;
   }
 }

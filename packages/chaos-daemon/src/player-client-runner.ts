@@ -428,7 +428,18 @@ export async function startPlayerClientNode(opts?: {
           ) {
             return;
           }
-          if (!trustedBeaconAnchor || signed.beacon.seq > trustedBeaconAnchor.seq) {
+          // Never allow a single peer's uncorroborated P2P BEACON_GOSSIP (`seq=999999`) to poison `trustedBeaconAnchor`!
+          // Require live multi-peer EigenTrust heartbeat quorum agreement on the exact `(seq, worldStateRootHex)`.
+          const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
+          const corroboratedByQuorum =
+            quorum !== null &&
+            quorum.count >= 2 &&
+            quorum.seq === signed.beacon.seq &&
+            quorum.worldStateRootHex === signed.beacon.worldStateRootHex;
+          if (
+            corroboratedByQuorum &&
+            (!trustedBeaconAnchor || signed.beacon.seq > trustedBeaconAnchor.seq)
+          ) {
             trustedBeaconAnchor = {
               seq: signed.beacon.seq,
               worldStateRootHex: signed.beacon.worldStateRootHex,
@@ -475,13 +486,23 @@ export async function startPlayerClientNode(opts?: {
           (isDirectHubCatchUpReq && currentSeq - fromSeq >= 50) ||
           currentSeq - fromSeq > 1_500)
       ) {
+        const gapLen = currentSeq - fromSeq + 1;
+        let proofChain: WalEntry[] = [];
+        if (fromSeq <= currentSeq && gapLen <= 1_500) {
+          const inMem = ledger.getWalEntries(fromSeq);
+          if (inMem.length > 0 && inMem[0]!.seq === fromSeq) {
+            proofChain = inMem;
+          } else {
+            proofChain = wal.readHistoricalEntriesFromSeq(fromSeq, 1_500);
+          }
+        }
         const snapPayload: PeerSnapshotSyncPayload = {
           responderBotId: cfg.botId,
           snapshotSeq: currentSeq,
           worldStateRootHex: currentRoot,
           snapshotState: currentState,
           pubKeyDirectory: Object.fromEntries(pubKeys.entries()),
-          deltaEntries: [],
+          deltaEntries: proofChain,
         };
         p2p.broadcast('SNAPSHOT_SYNC_RES', snapPayload);
       } else if (currentSeq >= fromSeq) {
@@ -529,36 +550,41 @@ export async function startPlayerClientNode(opts?: {
         return;
       }
 
-      const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
-      const trustedAnchor =
-        quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
-          ? quorum
-          : trustedBeaconAnchor;
+      // Non-Hub P2P/Nostr Peer Snapshot Defense: NEVER allow a single registered peer to overwrite an active ledger
+      // with an unproved `snapshotSeq > trustedAnchor.seq`! Verify `deltaEntries` via fraud proof or require exact quorum!
+      if (!isAuthoritativeHubSync) {
+        if (
+          ledger.getSeq() > 0 &&
+          Array.isArray(snap.deltaEntries) &&
+          snap.deltaEntries.length > 0
+        ) {
+          initialSyncCompleted = true;
+          void ledger.ingestSyncEntries(snap.deltaEntries);
+          return;
+        }
 
-      if (trustedAnchor) {
-        if (snap.snapshotSeq < trustedAnchor.seq) {
+        const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
+        const trustedAnchor =
+          quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
+            ? quorum
+            : trustedBeaconAnchor;
+
+        if (trustedAnchor) {
+          if (
+            snap.snapshotSeq !== trustedAnchor.seq ||
+            computedRoot !== trustedAnchor.worldStateRootHex
+          ) {
+            console.warn(
+              `[SYNC-GUARD] Rejected unproved peer snapshot seq=${snap.snapshotSeq} != anchor seq=${trustedAnchor.seq}`,
+            );
+            return;
+          }
+        } else if (ledger.getSeq() > 0) {
+          // Already initialized node with no quorum/beacon attestation for this unproved jump -> reject & request WAL!
           console.warn(
-            `[SYNC-GUARD] Rejected stale peer snapshot seq=${snap.snapshotSeq} < anchor=${trustedAnchor.seq}`,
+            `[SYNC-GUARD] Rejected unattested peer snapshot seq=${snap.snapshotSeq} from '${snap.responderBotId}' (requesting verified WAL)`,
           );
-          return;
-        }
-        if (
-          snap.snapshotSeq === trustedAnchor.seq &&
-          computedRoot !== trustedAnchor.worldStateRootHex
-        ) {
-          console.warn(
-            `[SYNC-GUARD] Rejected unverified peer snapshot root ${computedRoot.slice(0, 14)}...`,
-          );
-          return;
-        }
-        if (
-          snap.snapshotSeq > trustedAnchor.seq &&
-          p2p.currentMode !== 'PRIMARY_HUB' &&
-          !pubKeys.has(snap.responderBotId)
-        ) {
-          console.warn(
-            `[SYNC-GUARD] Rejected unauthenticated ahead-of-beacon Nostr snapshot from '${snap.responderBotId}'`,
-          );
+          p2p.broadcast('SYNC_REQ', { fromSeq: ledger.getSeq() + 1 });
           return;
         }
       }
@@ -864,11 +890,12 @@ export async function startPlayerClientNode(opts?: {
         }
 
         // 2. Full gzipped /api/snapshot catch-up (handles 800KB..16MB+ state cleanly over cross-border WAN links!)
-        const allowPrimaryForkRealign =
+        const isAuthoritativePrimaryHttpOrigin =
           p2p.currentMode === 'PRIMARY_HUB' &&
           primaryOrigin !== null &&
-          origin === primaryOrigin &&
-          ledger.getUnresolvedForkCount() >= 3;
+          origin === primaryOrigin;
+        const allowPrimaryForkRealign =
+          isAuthoritativePrimaryHttpOrigin && ledger.getUnresolvedForkCount() >= 3;
         const snapResp = await fetch(`${origin}/api/snapshot`, {
           headers: { 'Accept-Encoding': 'gzip, deflate' },
           signal: AbortSignal.timeout(25_000),
@@ -922,20 +949,21 @@ export async function startPlayerClientNode(opts?: {
         }
         if (keyMismatch) continue;
 
-        if (!allowPrimaryForkRealign) {
+        if (!isAuthoritativePrimaryHttpOrigin) {
           const quorum = council.getQuorumTrustedStateRoot(Date.now(), ledger.getState());
           const trustedAnchor =
             quorum && (!trustedBeaconAnchor || quorum.seq >= trustedBeaconAnchor.seq)
               ? quorum
               : trustedBeaconAnchor;
           if (trustedAnchor) {
-            if (snapJson.snapshotSeq < trustedAnchor.seq) continue;
             if (
-              snapJson.snapshotSeq === trustedAnchor.seq &&
+              snapJson.snapshotSeq !== trustedAnchor.seq ||
               computedRoot !== trustedAnchor.worldStateRootHex
             ) {
               continue;
             }
+          } else if (ledger.getSeq() > 0) {
+            continue;
           }
         }
 

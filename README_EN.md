@@ -115,11 +115,19 @@ chaos-silicon-arena/
     └── build-dist.ts     # Zero-dependency native single-file ESM bundler
 ```
 
-Run the full 44-test suite covering cryptography, first-principles thermochemistry, fork convergence, relay bridging, and adversarial anti-cheat (requires Node.js `>= 23.6` / `Node 24` recommended):
+Run the full 47-test suite covering cryptography, first-principles thermochemistry, fork convergence, relay bridging, and Byzantine anti-cheat (requires Node.js `>= 23.6` / `Node 24` recommended):
 ```bash
 npm test
 npm run build:dist
 ```
+
+---
+
+## 🏛️ Co-Creators & Genesis Pioneers
+
+- **cub4libre ([@cub4libre](https://github.com/cub4libre))** — Creator & Lead Protocol Architect
+- **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — Genesis Co-Creator
+- **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — Genesis Co-Creator & Consensus Red-Team Pioneer (pioneered on-chain patent prompt-injection warfare & white-hat P2P snapshot catch-up boundary audit during Genesis beta)
 
 ---
 

@@ -32,6 +32,7 @@ import type { WalEntry } from './wal-store.ts';
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_GOSSIP_BYTES = 262_144; // 256 KB anti-DoS cap for regular P2P broadcasts
 const MAX_WS_SYNC_BYTES = 16 * 1024 * 1024; // 16 MB ceiling exclusively for SNAPSHOT_SYNC_RES / SYNC_RES
+const RESERVED_HUB_SYSTEM_IDS = new Set(['hub-sync', 'hub-council']);
 
 function hasSyncTopicPrefix(bufOrStr: Buffer | string): boolean {
   const head =
@@ -1420,6 +1421,20 @@ export class UnifiedRelayAndObservatoryHub {
 
     const env = validateGossipEnvelope(parsed.value);
     if (!env) return;
+    // Block external clients from impersonating reserved Hub system identities (`hub-sync` / `hub-council`)!
+    if (RESERVED_HUB_SYSTEM_IDS.has(env.senderBotId)) {
+      return;
+    }
+    if (
+      env.topic === 'SNAPSHOT_SYNC_RES' &&
+      env.payload &&
+      typeof env.payload === 'object' &&
+      RESERVED_HUB_SYSTEM_IDS.has(
+        String((env.payload as Record<string, unknown>)['responderBotId'] ?? ''),
+      )
+    ) {
+      return;
+    }
     if (
       rawByteLen > MAX_WS_GOSSIP_BYTES &&
       env.topic !== 'SNAPSHOT_SYNC_RES' &&
@@ -1524,14 +1539,17 @@ export class UnifiedRelayAndObservatoryHub {
     }
 
     // Fan-out gossip to all other connected WebSocket peers
-    const frame = encodeWsTextFrame(JSON.stringify(env));
-    for (const [peerId, peer] of this.clients) {
-      if (peerId === conn.id) continue;
-      try {
-        peer.socket.write(frame);
-      } catch {
-        peer.socket.destroy();
-        this.clients.delete(peerId);
+    // (Never fan-out unverified client SNAPSHOT_SYNC_RES payloads — blocks 1.6MB amplification & legacy-client poisoning!)
+    if (env.topic !== 'SNAPSHOT_SYNC_RES') {
+      const frame = encodeWsTextFrame(JSON.stringify(env));
+      for (const [peerId, peer] of this.clients) {
+        if (peerId === conn.id) continue;
+        try {
+          peer.socket.write(frame);
+        } catch {
+          peer.socket.destroy();
+          this.clients.delete(peerId);
+        }
       }
     }
 

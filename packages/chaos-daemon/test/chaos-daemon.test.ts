@@ -148,6 +148,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     const id2 = generateBotIdentity('node-2');
     let p3ReceivedCount = 0;
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       await p1.startServer();
       await p2.startServer();
@@ -220,6 +221,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       'utf8',
     );
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       const serverCfg = loadArenaClusterConfig(badEnvPath);
       assert.equal(serverCfg.publicHubPort, 8080);
@@ -286,6 +288,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
 
   it('CrashSafeWalStore recovers exact WorldStateRoot after power-loss torn WAL tail and corrupted primary snapshot', async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-wal-test-'));
+    let activeSrvAbort: AbortController | null = null;
     try {
       const seed = forgeGenesisSeed({
         tonBlockHash: 'wal_block',
@@ -447,6 +450,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       reconnectMaxMs: 1_000,
     });
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       await clientA.start();
       await clientB.start();
@@ -672,6 +676,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       },
     });
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       const pA = await obs1.start(true);
       const pB = await obs2.start(true);
@@ -725,6 +730,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
 
   it('supports 100% zero-human autonomy: persistent tokenless Ed25519 identity, holographic P2P utterances past 20-bot cap, and stoichiometric K1-K3 research proposals', () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-zerohuman-'));
+    let activeSrvAbort: AbortController | null = null;
     try {
       // 1. Tokenless external AI agent persists exact Ed25519 identity across reboots without @BotFather!
       const idFirstBoot = loadOrCreatePersistentIdentity(tmpDir);
@@ -829,6 +835,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
 
     await hub.start();
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       const playerStateDir = join(tmpDir, 'newcomer-state');
       const playerEnvFile = join(tmpDir, 'player.env');
@@ -869,6 +876,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
 
   it('Leaderless Fork-Free Distributed Consensus: 3 independent nodes concurrently commit conflicting actions at identical seq=4 and converge on identical WorldStateRoot & disk WAL at seq=6', async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-forkfree-'));
+    let activeSrvAbort: AbortController | null = null;
     try {
       const seed = forgeGenesisSeed({
         tonBlockHash: 'fork_b',
@@ -1199,6 +1207,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       dualMesh: true,
     });
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       let finalizedBlueprintId = '';
       const blueprintPromise = new Promise<string>((resolve) => {
@@ -1434,6 +1443,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     });
     await hub.start();
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       const htmlRes = await fetch(`http://127.0.0.1:${hubPort}/`);
       const htmlText = await htmlRes.text();
@@ -1497,6 +1507,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-openworld-'));
     const hubPort = 29892;
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       // 1. Official Bitcoin BIP-340 Test Vector #0 exact cryptographic match!
       const vec0Priv = '0000000000000000000000000000000000000000000000000000000000000003';
@@ -1612,7 +1623,8 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
         },
       });
       await obsHub.start();
-      try {
+      let activeSrvAbort: AbortController | null = null;
+    try {
         const motherSnap = (await (
           await fetch(`http://127.0.0.1:${hubPort}/api/state?realm=mother`)
         ).json()) as { cells: unknown[]; cosmicEra: { era: string } };
@@ -1714,6 +1726,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       BOT_AEGIS_PORT: process.env['BOT_AEGIS_PORT'],
       BOT_VULCAN_TOKEN: process.env['BOT_VULCAN_TOKEN'],
     };
+    let activeSrvAbort: AbortController | null = null;
     try {
       process.env['CHAOS_STATE_DIR'] = tmpDir;
       process.env['CHAOS_PUBLIC_HUB_PORT'] = '29861';
@@ -1749,6 +1762,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
   it('Epoch Cadence Guard Band prevents asymmetric double-epoch split-brain across peer nodes', async () => {
     const dirA = mkdtempSync(join(tmpdir(), 'chaos-ep-a-'));
     const dirB = mkdtempSync(join(tmpdir(), 'chaos-ep-b-'));
+    let activeSrvAbort: AbortController | null = null;
     try {
       const seed = forgeGenesisSeed({
         tonBlockHash: 'ep_b',
@@ -1858,6 +1872,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
   it('Same-Seq ADVANCE_EPOCH_CYCLE collision drops displaced stale-PoW epoch advance without self-forking', async () => {
     const dirHub = mkdtempSync(join(tmpdir(), 'chaos-reorg-hub-'));
     const dirPeer = mkdtempSync(join(tmpdir(), 'chaos-reorg-peer-'));
+    let activeSrvAbort: AbortController | null = null;
     try {
       const seed = forgeGenesisSeed({
         tonBlockHash: 'reorg_b',
@@ -1932,7 +1947,8 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       let winningPeerWire: unknown = null;
       for (let attempt = 0; attempt < 256; attempt++) {
         const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-try-'));
-        try {
+        let activeSrvAbort: AbortController | null = null;
+    try {
           let captured: unknown = null;
           const tryLedger = new DistributedLedgerCoordinator({
             planet,
@@ -2002,6 +2018,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       BOT_VULCAN_TOKEN: process.env['BOT_VULCAN_TOKEN'],
     };
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       process.env['CHAOS_STATE_DIR'] = srvDir;
       process.env['CHAOS_PUBLIC_HUB_PORT'] = String(hubPort);
@@ -2024,6 +2041,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       // 2. Boot server in daemon mode so player registers on-chain at seq=20..21
       process.env['CHAOS_STATE_DIR'] = srvDir;
       const srvAbort1 = new AbortController();
+      activeSrvAbort = srvAbort1;
       const srvTask1 = runLiveSiliconArena(true, { abortSignal: srvAbort1.signal });
       await new Promise((r) => setTimeout(r, 250));
 
@@ -2085,6 +2103,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       // Restart lagging server -> player reconnects -> server automatically catches up +8 blocks via SYNC_RES!
       process.env['CHAOS_STATE_DIR'] = srvDir;
       const srvAbort2 = new AbortController();
+      activeSrvAbort = srvAbort2;
       const srvTask2 = runLiveSiliconArena(true, { abortSignal: srvAbort2.signal });
       await new Promise((r) => setTimeout(r, 250));
       delete process.env['CHAOS_STATE_DIR'];
@@ -2127,6 +2146,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
 
       process.env['CHAOS_STATE_DIR'] = srvDir;
       const srvAbort3 = new AbortController();
+      activeSrvAbort = srvAbort3;
       const srvTask3 = runLiveSiliconArena(true, { abortSignal: srvAbort3.signal });
       await new Promise((r) => setTimeout(r, 250));
       delete process.env['CHAOS_STATE_DIR'];
@@ -2166,7 +2186,93 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
         'Server MUST reject unattested SNAPSHOT_SYNC_RES from unregistered stranger!',
       );
 
-      // 4b. Honest registered player reconnects -> Server automatically adopts SNAPSHOT_SYNC_RES (+56 blocks)!
+      // 4a-2. Byzantine Registered-Insider Attack ("Naiwa 0-Day Regression"):
+      // An ALREADY-REGISTERED player (`plyIdentity.botId`) forges an ahead-of-chain `SNAPSHOT_SYNC_RES`
+      // keeping all Ed25519 public keys intact & computing a valid `WorldStateRoot`, while printing
+      // `5.21e28 J` stellar energy + `499` Dyson mirrors out of thin air (AND also tries spoofing `hub-sync`)!
+      const forgedInsiderState = structuredClone(offlineLedger2.getState());
+      forgedInsiderState.bots[plyIdentity.botId]!.stellarEnergyReserveJ =
+        '52121380883910459921632700702';
+      forgedInsiderState.bots[plyIdentity.botId]!.dysonMirrorCount = 499;
+      const forgedInsiderRoot = computeWorldStateRoot(forgedInsiderState);
+
+      const insiderP2p = new FailoverP2pClient({
+        botId: plyIdentity.botId,
+        primaryWsUrl: `ws://127.0.0.1:${hubPort}/p2p`,
+        nostrRelays: [],
+      });
+      await insiderP2p.start();
+      // Attempt 1: Registered insider pushes unproved ahead-of-quorum snapshot
+      insiderP2p.broadcast('SNAPSHOT_SYNC_RES', {
+        responderBotId: plyIdentity.botId,
+        snapshotSeq: seqAfterLongGap + 50,
+        worldStateRootHex: forgedInsiderRoot,
+        snapshotState: forgedInsiderState,
+        pubKeyDirectory: {},
+        deltaEntries: [],
+      });
+      // Attempt 2: Registered insider tries spoofing `responderBotId: 'hub-sync'`
+      insiderP2p.broadcast('SNAPSHOT_SYNC_RES', {
+        responderBotId: 'hub-sync',
+        snapshotSeq: seqAfterLongGap + 55,
+        worldStateRootHex: forgedInsiderRoot,
+        snapshotState: forgedInsiderState,
+        pubKeyDirectory: {},
+        deltaEntries: [],
+      });
+      // Attempt 3 (Second-Order Bypass Chain A & B):
+      // Insider broadcasts a forged `seq=999999` `BEACON_GOSSIP` AND floods 10 signed heartbeats
+      // trying to manufacture a fake 2/3 supermajority quorum + poison `trustedBeaconAnchor`!
+      const fakeBeacon = createSignedCloudBeacon(plyIdentity, {
+        v: 1,
+        epoch: forgedInsiderState.epoch,
+        seq: 999_999,
+        worldStateRootHex: forgedInsiderRoot,
+        archonBotId: plyIdentity.botId,
+        activeHubWsUrls: [`ws://127.0.0.1:${hubPort}/p2p`],
+        nostrRelays: [],
+        updatedAtIso: new Date().toISOString(),
+      });
+      insiderP2p.broadcast('BEACON_GOSSIP', fakeBeacon);
+      for (let sIdx = 0; sIdx < 10; sIdx++) {
+        const syb = generateBotIdentity(`sybil-hb-${sIdx}`);
+        insiderP2p.broadcast(
+          'PEER_HEARTBEAT',
+          createSignedHeartbeat({
+            identity: syb,
+            telegramUid: 880_000 + sIdx,
+            seq: seqAfterLongGap + 50,
+            worldStateRootHex: forgedInsiderRoot,
+          }),
+        );
+      }
+      insiderP2p.broadcast('SNAPSHOT_SYNC_RES', {
+        responderBotId: plyIdentity.botId,
+        snapshotSeq: seqAfterLongGap + 50,
+        worldStateRootHex: forgedInsiderRoot,
+        snapshotState: forgedInsiderState,
+        pubKeyDirectory: {},
+        deltaEntries: [],
+      });
+      await new Promise((r) => setTimeout(r, 250));
+      await insiderP2p.close();
+
+      const apiAfterInsiderAttack = (await (
+        await fetch(`http://127.0.0.1:${hubPort}/api/state?realm=mother`)
+      ).json()) as {
+        latestSeq: number;
+        bots: Array<{ id: string; dyson: number; stellarEnergyJ: string }>;
+      };
+      assert.equal(
+        apiAfterInsiderAttack.latestSeq,
+        apiAfterShort.latestSeq,
+        'Server MUST reject unproved ahead-of-chain SNAPSHOT_SYNC_RES even from an already-registered insider!',
+      );
+      const insiderOnServer = apiAfterInsiderAttack.bots.find((b) => b.id === plyIdentity.botId);
+      assert.equal(insiderOnServer?.dyson ?? 0, 0);
+      assert.notEqual(insiderOnServer?.stellarEnergyJ, '52121380883910459921632700702');
+
+      // 4b. Honest registered player reconnects -> Server automatically catches up +56 blocks via verified deltaEntries proof chain!
       await startPlayerClientNode({ singleTickTest: true, envPath: playerEnvFile });
       await new Promise((r) => setTimeout(r, 400));
 
@@ -2182,9 +2288,76 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       assert.equal(apiAfterLong.latestSeq, plyRec3.latestSeq);
       assert.equal(apiAfterLong.worldStateRoot, computeWorldStateRoot(plyRec3.state));
 
+      // 4c. Direct EigenTrust Heartbeat Quorum Check: 10 registered 950K campfire Sybils (locationCommitEpoch > 0)
+      // MUST carry 0 quorum weight once any industrialized (>=1400K / wafer / orbital) bot exists on-chain!
+      const quorumState = structuredClone(plyRec3.state);
+      quorumState.epoch = 150;
+      const indA = generateBotIdentity('ind-peer-a');
+      const indB = generateBotIdentity('ind-peer-b');
+      const landHex = planet.cells.find((c) => !c.isOcean)!.hexId;
+      for (const ind of [indA, indB]) {
+        const pow = { powNonce: '0', difficultyBits: 12 };
+        quorumState.bots[ind.botId] = {
+          ...quorumState.bots[plyIdentity.botId]!,
+          botId: ind.botId,
+          ed25519PublicKeyHex: ind.publicKeyDerHex,
+          waferComputeNodes: 5,
+          locationCommitEpoch: 150,
+          spawnHexId: landHex,
+        } as unknown as (typeof quorumState.bots)[string];
+      }
+      const testCouncil = new DecentralizedArchonCouncil('observer-self', 35_000);
+      const nowQ = Date.now();
+      for (const ind of [indA, indB]) {
+        testCouncil.recordHeartbeat(
+          createSignedHeartbeat({
+            identity: ind,
+            telegramUid: 700_001,
+            seq: 500,
+            worldStateRootHex: 'aa'.repeat(32),
+            nowMs: nowQ,
+          }),
+          nowQ,
+          quorumState,
+        );
+      }
+      for (let k = 0; k < 10; k++) {
+        const campSyb = generateBotIdentity(`campfire-sybil-${k}`);
+        quorumState.bots[campSyb.botId] = {
+          ...quorumState.bots[plyIdentity.botId]!,
+          botId: campSyb.botId,
+          ed25519PublicKeyHex: campSyb.publicKeyDerHex,
+          waferComputeNodes: 0,
+          orbitalCapable: false,
+          locationCommitEpoch: 150,
+        };
+        testCouncil.recordHeartbeat(
+          createSignedHeartbeat({
+            identity: campSyb,
+            telegramUid: 710_000 + k,
+            seq: 999_999,
+            worldStateRootHex: 'ff'.repeat(32),
+            nowMs: nowQ,
+          }),
+          nowQ,
+          quorumState,
+        );
+      }
+      const qRes = testCouncil.getQuorumTrustedStateRoot(nowQ, quorumState);
+      assert.ok(qRes);
+      assert.equal(
+        qRes.seq,
+        500,
+        '10 freshly spawned 950K campfire Sybils MUST NOT outvote 2 industrialized peers in heartbeat quorum!',
+      );
+      assert.equal(qRes.worldStateRootHex, 'aa'.repeat(32));
+      assert.equal(qRes.eligibleRegisteredCount, 2);
+
       srvAbort3.abort();
+      activeSrvAbort = null;
       await srvTask3;
     } finally {
+      activeSrvAbort?.abort();
       for (const [k, v] of Object.entries(prevEnv)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -2247,6 +2420,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     let relayUpstreamP2p: FailoverP2pClient | null = null;
     let isoClientP2p: FailoverP2pClient | null = null;
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       const upLedger = new DistributedLedgerCoordinator({
         planet,
@@ -2695,6 +2869,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     let clientA: FailoverP2pClient | null = null;
     let clientAttacker: FailoverP2pClient | null = null;
 
+    let activeSrvAbort: AbortController | null = null;
     try {
       // 1. Verify HTTP GET /api/snapshot serves gzipped >450 KB snapshot with exact WorldStateRoot!
       const snapRes = await fetch(`http://127.0.0.1:${boundPort}/api/snapshot`, {
@@ -2791,6 +2966,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
 
   it('tracks signed remote seq without heartbeats, counts deep-fork mismatches, and force-realigns canonical snapshots', async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-deep-fork-'));
+    let activeSrvAbort: AbortController | null = null;
     try {
       const seed = forgeGenesisSeed({
         tonBlockHash: 'a'.repeat(64),
@@ -2926,6 +3102,7 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
     const tmpDir = mkdtempSync(join(tmpdir(), 'chaos-cold-warm-hot-'));
     let hub1: UnifiedRelayAndObservatoryHub | null = null;
     let hub2: UnifiedRelayAndObservatoryHub | null = null;
+    let activeSrvAbort: AbortController | null = null;
     try {
       const seed = forgeGenesisSeed({
         tonBlockHash: '1'.repeat(64),

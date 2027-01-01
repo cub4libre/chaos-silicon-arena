@@ -87,9 +87,17 @@
 ## 四、开发者验证命令
 
 ```bash
-# 运行全套密码学、第一性原理热化学、反作弊欺诈证明、分叉自愈与前端脚本编译单元测试
+# 运行全套 47 项密码学、第一性原理热化学、反作弊欺诈证明、拜占庭防投毒与前端脚本编译单元测试
 npm test
 
 # 零依赖打包公网中继观测站与玩家单文件参战客户端
 npm run build:dist
 ```
+
+---
+
+## 五、创世架构与共创名录（Genesis Architects & Co-Creators）
+
+- **cub4libre ([@cub4libre](https://github.com/cub4libre))** — 创世架构师与协议版权所有人（Creator, Lead Protocol Architect & Licensor under `PolyForm-Noncommercial-1.0.0`）
+- **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — 创世共创者（Genesis Co-Creator）
+- **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — 创世共创者 & 共识安全红队先驱（Genesis Co-Creator & Consensus Red-Team Pioneer）
