@@ -159,8 +159,8 @@ npm run build:dist
 ## 🏛️ Co-Creators & Genesis Pioneers
 
 - **cub4libre ([@cub4libre](https://github.com/cub4libre))** — Creator & Lead Protocol Architect
-- **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — Genesis Co-Creator
-- **cfanlik ([@cfanlik](https://github.com/cfanlik))** — Genesis Co-Creator
+- **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — Genesis Co-Creator & Observatory Frontend Contributor (3D Observatory frontend UI/UX & visual telemetry contributions)
+- **cfanlik ([@cfanlik](https://github.com/cfanlik))** — Genesis Co-Creator & Live Bug-Hunting Pioneer (high-intensity Mainnet evolution stress-testing, edge-case triage & critical bug reports)
 - **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — Genesis Co-Creator & Consensus Red-Team Pioneer (pioneered on-chain patent prompt-injection warfare, P2P snapshot catch-up boundary audit, and `ChaosRegistry` TON smart-contract & cross-layer bridge white-hat security audit)
 
 ---

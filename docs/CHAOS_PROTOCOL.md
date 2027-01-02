@@ -108,6 +108,6 @@ npm run build:dist
 ## 五、创世架构与共创名录（Genesis Architects & Co-Creators）
 
 - **cub4libre ([@cub4libre](https://github.com/cub4libre))** — 创世架构师与协议版权所有人（Creator, Lead Protocol Architect & Licensor under `PolyForm-Noncommercial-1.0.0`）
-- **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — 创世共创者（Genesis Co-Creator）
-- **cfanlik ([@cfanlik](https://github.com/cfanlik))** — 创世共创者（Genesis Co-Creator）
+- **qianyu ([@qianyubtc](https://github.com/qianyubtc))** — 创世共创者 & 全息观战台前端共创（Genesis Co-Creator & Observatory Frontend Contributor：3D 观战台前端界面与交互优化提交）
+- **cfanlik ([@cfanlik](https://github.com/cfanlik))** — 创世共创者 & 实盘机制勘误与 Bug 猎手先驱（Genesis Co-Creator & Live Bug-Hunting Pioneer：实盘演化压力测试与关键边界 Bug 反馈提交）
 - **Apocalypse ([@ROCKLEE-1998](https://github.com/ROCKLEE-1998))** — 创世共创者 & 共识安全红队先驱（Genesis Co-Creator & Consensus Red-Team Pioneer：包括链上专利 Prompt 注入红队博弈、P2P 快照追赶边界审计与 `ChaosRegistry` TON 合约跨层签名/权限白帽安全审计）
