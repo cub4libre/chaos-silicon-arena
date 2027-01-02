@@ -1,5 +1,8 @@
 import type { PlanetTopology, WorldAction, WorldState } from '../../chaos-core/src/index.ts';
 import {
+  CAUSAL_THERMODYNAMICS_FORK_EPOCH,
+  CHILD_UNIVERSE_IGNITION_ENERGY_J,
+  computeChildUniverseNucleationEnergyJ,
   computeLandauerBrainLimits,
   generateChildUniverseTopology,
   generateExoplanetTopology,
@@ -234,10 +237,26 @@ export function planNextAutonomousCivilizationStep(params: {
   }
 
   // 4. K3.0 Ultimate Closure: Ignite Child Universe if Matrioshka Brain threshold reached!
+  const curManifoldCuId = bot.currentChildUniverseId ?? 0;
+  const parentCuObj = curManifoldCuId
+    ? (state.childUniverses ?? []).find((u) => u.childUniverseId === curManifoldCuId)
+    : undefined;
+  const plannedDepth = parentCuObj ? parentCuObj.universeDepth + 1 : 1;
+  const priorMyCusInManifold = (state.childUniverses ?? []).filter(
+    (u) => u.architectBotId === botId && (u.parentChildUniverseId ?? 0) === curManifoldCuId,
+  );
+  const alreadyIgnitedCuThisEpoch =
+    state.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH &&
+    priorMyCusInManifold.some((u) => u.ignitedAtEpoch === state.epoch);
+  const reqChildIgniteJ =
+    state.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH
+      ? computeChildUniverseNucleationEnergyJ(priorMyCusInManifold.length, plannedDepth)
+      : CHILD_UNIVERSE_IGNITION_ENERGY_J;
   if (
+    !alreadyIgnitedCuThisEpoch &&
     (bot.waferComputeNodes ?? 0) >= 100 &&
     (bot.dysonMirrorCount ?? 0) >= 1_000 &&
-    stellarBig >= 1_000_000_000_000_000_000_000_000n
+    stellarBig >= reqChildIgniteJ
   ) {
     const nextChildIdx = (state.childUniverses?.length ?? 0) + 1;
     return {

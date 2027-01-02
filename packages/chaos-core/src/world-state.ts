@@ -9,6 +9,7 @@ import {
   verifyStoichiometricConservation,
 } from './chemistry.ts';
 import {
+  CAUSAL_THERMODYNAMICS_FORK_EPOCH,
   CHILD_UNIVERSE_IGNITION_ENERGY_J,
   DARK_FOREST_EXPOSURE_THRESHOLD_WATTS,
   DARK_FOREST_THERMODYNAMIC_FORK_EPOCH,
@@ -24,8 +25,10 @@ import {
   PENROSE_QUASAR_JET_EXPOSURE_MG,
   SYNCHROTRON_XRAY_FLARE_EXPOSURE_J,
   clampStellarEnergyBigInt,
+  computeChildUniverseNucleationEnergyJ,
   computeDysonSwarmEpochHarvestJ,
   computeFirstPrinciplesBatchEnergyJ,
+  computeInterplanetaryHohmannFreightJ,
   computeLandauerBrainLimits,
   computeNuclearMassEnergyJ,
   computePenroseErgosphereEnergyJ,
@@ -572,6 +575,40 @@ function deductStellarBigEnergy(bot: BotPhysicalState, costBigJ: bigint): void {
     );
   }
   bot.stellarEnergyReserveJ = (currentBig - costBigJ).toString();
+}
+
+/**
+ * Deducts arbitrary BigInt work (`costBigJ`) across `bot.energyJ` + `bot.stellarEnergyReserveJ`.
+ * Throws cleanly without forcing `DORMANT` if total combined energy is insufficient.
+ */
+function deductCombinedEnergyOrThrow(bot: BotPhysicalState, costBigJ: bigint, label: string): void {
+  if (bot.status !== 'ACTIVE') {
+    throw new Error(`Bot '${bot.botId}' is ${bot.status} and cannot expend ${label} energy`);
+  }
+  if (costBigJ <= 0n) return;
+  const batBig = BigInt(bot.energyJ);
+  const stellarBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
+  if (batBig + stellarBig < costBigJ) {
+    throw new Error(
+      `Insufficient ${label} energy for '${bot.botId}': has ${(batBig + stellarBig).toString()} J, requires ${costBigJ.toString()} J`,
+    );
+  }
+  if (batBig >= costBigJ) {
+    bot.energyJ = Number(batBig - costBigJ);
+    if (bot.energyJ === 0 && stellarBig === 0n) {
+      bot.status = 'DORMANT';
+    }
+    return;
+  }
+  const deficitBig = costBigJ - batBig;
+  const remainingBig = stellarBig - deficitBig;
+  const refillBig =
+    remainingBig >= BigInt(bot.maxBatteryJ) ? BigInt(bot.maxBatteryJ) : remainingBig;
+  bot.energyJ = Number(refillBig);
+  bot.stellarEnergyReserveJ = (remainingBig - refillBig).toString();
+  if (bot.energyJ === 0 && bot.stellarEnergyReserveJ === '0') {
+    bot.status = 'DORMANT';
+  }
 }
 
 function addStellarBigEnergy(bot: BotPhysicalState, gainBigJ: bigint): void {
@@ -1133,7 +1170,26 @@ export function applyWorldAction(
       if (royaltyJ > 0 && recipe.inventorBotId) {
         const inventor = next.bots[recipe.inventorBotId];
         if (inventor && inventor.status !== 'SLASHED') {
-          inventor.energyJ = Math.min(inventor.maxBatteryJ, inventor.energyJ + royaltyJ);
+          if (next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH) {
+            // First Law of Thermodynamics (Joule 1845) + Glaser (1968) Orbital Microwave Power Beaming:
+            // Royalties fill local chassis capacitor first; any overflow beams into orbital/nuclear stellar reserve!
+            const capRoomJ = Math.max(0, inventor.maxBatteryJ - inventor.energyJ);
+            const toBatteryJ = Math.min(royaltyJ, capRoomJ);
+            inventor.energyJ += toBatteryJ;
+            const overflowJ = royaltyJ - toBatteryJ;
+            if (
+              overflowJ > 0 &&
+              (Boolean(inventor.orbitalCapable) ||
+                parseStellarEnergyBigInt(inventor.stellarEnergyReserveJ) > 0n)
+            ) {
+              const curStellar = parseStellarEnergyBigInt(inventor.stellarEnergyReserveJ);
+              inventor.stellarEnergyReserveJ = clampStellarEnergyBigInt(
+                curStellar + BigInt(overflowJ),
+              ).toString();
+            }
+          } else {
+            inventor.energyJ = Math.min(inventor.maxBatteryJ, inventor.energyJ + royaltyJ);
+          }
         }
       }
 
@@ -1203,8 +1259,32 @@ export function applyWorldAction(
         throw new Error(`Sender '${sender.botId}' lacks '${action.materialId}'`);
       }
 
-      const handoffEnergyJ = Math.max(500, Math.ceil((action.amountMg / 1_000_000) * 2_000));
-      deductEnergyOrDormant(sender, handoffEnergyJ);
+      if (next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH) {
+        const senderCu = sender.currentChildUniverseId ?? 0;
+        const receiverCu = receiver.currentChildUniverseId ?? 0;
+        if ((senderCu > 0 || receiverCu > 0) && senderCu !== receiverCu) {
+          throw new Error(
+            `Event-horizon causal disconnection: baryonic cargo cannot traverse Child Universe horizons (${senderCu} -> ${receiverCu})`,
+          );
+        }
+        const senderPlanet = sender.currentPlanetIndex ?? 0;
+        const receiverPlanet = receiver.currentPlanetIndex ?? 0;
+        if (senderCu === 0 && senderPlanet !== receiverPlanet) {
+          if (!sender.orbitalCapable) {
+            throw new Error(
+              `Interplanetary cargo transfer (${senderPlanet} -> ${receiverPlanet}) requires sender orbital launch capability`,
+            );
+          }
+          const hohmannFreightJ = computeInterplanetaryHohmannFreightJ(BigInt(action.amountMg));
+          deductCombinedEnergyOrThrow(sender, hohmannFreightJ, 'interplanetary Hohmann transfer');
+        } else {
+          const handoffEnergyJ = Math.max(500, Math.ceil((action.amountMg / 1_000_000) * 2_000));
+          deductEnergyOrDormant(sender, handoffEnergyJ);
+        }
+      } else {
+        const handoffEnergyJ = Math.max(500, Math.ceil((action.amountMg / 1_000_000) * 2_000));
+        deductEnergyOrDormant(sender, handoffEnergyJ);
+      }
 
       // L1 Enforced Anti-Sybil Entropy Tax: modified clients passing 0 still pay exact protocol skew tax!
       const protocolMinTax = computeL1TransferEntropyTaxPermille(
@@ -1722,6 +1802,12 @@ export function applyWorldAction(
         requestAmountMg: action.requestAmountMg,
         createdAtEpoch: next.epoch,
         expiresAtEpoch: next.epoch + dur,
+        ...(next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH
+          ? {
+              originPlanetIndex: seller.currentPlanetIndex ?? 0,
+              originChildUniverseId: seller.currentChildUniverseId ?? 0,
+            }
+          : {}),
       };
       return next;
     }
@@ -1743,9 +1829,40 @@ export function applyWorldAction(
         throw new Error('Offer seller is unavailable or slashed');
       }
 
-      // Atomic Dual-Asset Swap: deduct requested material from buyer, credit seller, and release escrow to buyer!
-      deductMaterialOrThrow(buyer, offer.requestMaterialId, offer.requestAmountMg);
-      deductEnergyOrDormant(buyer, 1_500);
+      if (next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH) {
+        const sellerCu = seller.currentChildUniverseId ?? 0;
+        const buyerCu = buyer.currentChildUniverseId ?? 0;
+        const escrowCu = offer.originChildUniverseId ?? sellerCu;
+        if ((escrowCu > 0 || buyerCu > 0 || sellerCu > 0) && (buyerCu !== escrowCu || sellerCu !== escrowCu)) {
+          throw new Error(
+            `Event-horizon causal disconnection: barter settlement cannot cross Child Universe horizons (escrow=${escrowCu}, seller=${sellerCu}, buyer=${buyerCu})`,
+          );
+        }
+        const sellerPlanet = seller.currentPlanetIndex ?? 0;
+        const buyerPlanet = buyer.currentPlanetIndex ?? 0;
+        const escrowPlanet = offer.originPlanetIndex ?? sellerPlanet;
+        const interplanetaryMassMg =
+          (escrowPlanet !== buyerPlanet ? BigInt(offer.offerAmountMg) : 0n) +
+          (buyerPlanet !== sellerPlanet ? BigInt(offer.requestAmountMg) : 0n);
+
+        // Atomic Dual-Asset Swap: deduct requested material first, then settle local or Hohmann orbital freight!
+        deductMaterialOrThrow(buyer, offer.requestMaterialId, offer.requestAmountMg);
+        if (interplanetaryMassMg > 0n) {
+          if (!buyer.orbitalCapable) {
+            throw new Error(
+              `Interplanetary barter settlement (planet ${escrowPlanet}/${sellerPlanet} <-> ${buyerPlanet}) requires buyer orbital launch capability`,
+            );
+          }
+          const hohmannFreightJ = computeInterplanetaryHohmannFreightJ(interplanetaryMassMg);
+          deductCombinedEnergyOrThrow(buyer, hohmannFreightJ, 'interplanetary Hohmann barter');
+        } else {
+          deductEnergyOrDormant(buyer, 1_500);
+        }
+      } else {
+        // Atomic Dual-Asset Swap: deduct requested material from buyer, credit seller, and release escrow to buyer!
+        deductMaterialOrThrow(buyer, offer.requestMaterialId, offer.requestAmountMg);
+        deductEnergyOrDormant(buyer, 1_500);
+      }
 
       const prevSellerReq = ownProp(seller.inventoryMg, offer.requestMaterialId) ?? 0;
       const prevBuyerOff = ownProp(buyer.inventoryMg, offer.offerMaterialId) ?? 0;
@@ -2311,7 +2428,38 @@ export function applyWorldAction(
         throw new Error('fineStructureShiftPermille must be an integer within [-50, +50]');
       }
 
-      deductStellarBigEnergy(architect, CHILD_UNIVERSE_IGNITION_ENERGY_J);
+      const currentManifoldCuId = architect.currentChildUniverseId ?? 0;
+      const parentCuForDepth = currentManifoldCuId
+        ? next.childUniverses?.find((u) => u.childUniverseId === currentManifoldCuId)
+        : undefined;
+      const plannedNextDepth = parentCuForDepth ? parentCuForDepth.universeDepth + 1 : 1;
+
+      let requiredIgnitionEnergyJ = CHILD_UNIVERSE_IGNITION_ENERGY_J;
+      if (next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH) {
+        const existingCus = next.childUniverses ?? [];
+        const alreadyIgnitedInManifoldThisEpoch = existingCus.some(
+          (u) =>
+            u.architectBotId === architect.botId &&
+            (u.parentChildUniverseId ?? 0) === currentManifoldCuId &&
+            u.ignitedAtEpoch === next.epoch,
+        );
+        if (alreadyIgnitedInManifoldThisEpoch) {
+          throw new Error(
+            `Hawking-Moss false-vacuum phase relaxation incomplete: '${architect.botId}' already nucleated a Child Universe in manifold #${currentManifoldCuId} during Epoch ${next.epoch}`,
+          );
+        }
+        const priorInManifold = existingCus.filter(
+          (u) =>
+            u.architectBotId === architect.botId &&
+            (u.parentChildUniverseId ?? 0) === currentManifoldCuId,
+        ).length;
+        requiredIgnitionEnergyJ = computeChildUniverseNucleationEnergyJ(
+          priorInManifold,
+          plannedNextDepth,
+        );
+      }
+
+      deductStellarBigEnergy(architect, requiredIgnitionEnergyJ);
 
       if (!next.childUniverses) {
         next.childUniverses = [];
@@ -2344,7 +2492,7 @@ export function applyWorldAction(
           architectBotId: architect.botId,
           ignitedAtEpoch: next.epoch,
           fineStructureShiftPermille: cumulativeAlphaShift,
-          energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
+          energyInvestedJ: requiredIgnitionEnergyJ.toString(),
         }),
       );
       if (next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) {

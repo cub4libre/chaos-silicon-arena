@@ -3,11 +3,15 @@ import {
   KILONOVA_EJECTA_FALLOUT_RESERVE_MG,
   deriveCosmicEraState,
   deriveKilonovaHotspotPlanet,
+  generateChildUniverseTopology,
+  generateExoplanetTopology,
   getEffectiveMaterialCatalog,
   parseStellarEnergyBigInt,
 } from '../../chaos-core/src/index.ts';
 import type {
   BotPhysicalState,
+  ChildUniverseRecord,
+  DiscoveredPlanetRecord,
   HexCell,
   MaterialSpec,
   PatentVisibility,
@@ -18,6 +22,40 @@ import { BlindPhysicsJurySession } from '../../chaos-node/src/index.ts';
 import type { InventionProposal } from '../../chaos-node/src/index.ts';
 import type { PersistedEpisodicMemory } from './episodic-memory.ts';
 import { CircuitBreaker, isRecord, safeJsonParse, withRetry } from './resilience.ts';
+
+const orbitalSarExoplanetLandCache = new Map<string, number[]>();
+const orbitalSarChildUniverseLandCache = new Map<string, number[]>();
+
+/**
+ * Elachi (1988) Spaceborne Synthetic Aperture Radar (SAR) Altimetry Telemetry:
+ * Resolves solid-land hex IDs (`!isOcean`) from orbital radar reflection without revealing subsurface mineral reserves.
+ */
+export function resolveOrbitalSarExoLandHexes(exo: DiscoveredPlanetRecord): number[] {
+  const key = `${exo.planetSeedHex}:${exo.archetype}`;
+  const cached = orbitalSarExoplanetLandCache.get(key);
+  if (cached) return cached;
+  const topo = generateExoplanetTopology(exo.planetSeedHex, exo.archetype, 128);
+  const land = topo.cells.filter((c) => !c.isOcean).map((c) => c.hexId);
+  if (orbitalSarExoplanetLandCache.size > 256) orbitalSarExoplanetLandCache.clear();
+  orbitalSarExoplanetLandCache.set(key, land);
+  return land;
+}
+
+export function resolveOrbitalSarChildLandSample(cu: ChildUniverseRecord): number[] {
+  const key = cu.childGenesisSeedHex;
+  const cached = orbitalSarChildUniverseLandCache.get(key);
+  if (cached) return cached;
+  const topo = generateChildUniverseTopology(cu.childGenesisSeedHex, 128);
+  const allLand = topo.cells.filter((c) => !c.isOcean).map((c) => c.hexId);
+  const step = Math.max(1, Math.floor(allLand.length / 12));
+  const sample: number[] = [];
+  for (let i = 0; i < allLand.length && sample.length < 12; i += step) {
+    sample.push(allLand[i]!);
+  }
+  if (orbitalSarChildUniverseLandCache.size > 512) orbitalSarChildUniverseLandCache.clear();
+  orbitalSarChildUniverseLandCache.set(key, sample);
+  return sample;
+}
 
 /**
  * Unconstrained Open-Ended Action Space for Player-Tuned Models & Custom Agent Webhooks!
@@ -692,12 +730,49 @@ export class ResilientAgentBrain {
           )
         : [];
 
-    const allOpenOffers = state?.barterOffers ? Object.values(state.barterOffers) : [];
+    const allOpenOffers = state?.barterOffers
+      ? Object.values(state.barterOffers).map((o) => {
+          const sellerBot = state.bots[o.sellerBotId];
+          const sellerPlanetIndex = o.originPlanetIndex ?? sellerBot?.currentPlanetIndex ?? 0;
+          const sellerChildUniverseId =
+            o.originChildUniverseId ?? sellerBot?.currentChildUniverseId ?? 0;
+          return {
+            ...o,
+            sellerPlanetIndex,
+            sellerChildUniverseId,
+          };
+        })
+      : [];
     const myOutboundStrikes = state?.lightConeQueue
       ? state.lightConeQueue.filter(
           (p) => p.kind === 'RELATIVISTIC_KINETIC_STRIKE' && p.attackerBotId === bot.botId,
         )
       : [];
+
+    const hasOrbitalRadar = Boolean(bot.orbitalCapable);
+    const rawPlanets = state?.discoveredPlanets ?? [];
+    const observedPlanets = hasOrbitalRadar
+      ? rawPlanets.map((p) => ({
+          ...p,
+          solidLandHexIds: resolveOrbitalSarExoLandHexes(p),
+        }))
+      : rawPlanets;
+    const rawCus = state?.childUniverses ?? [];
+    const recentCuCutoff = Math.max(0, rawCus.length - 24);
+    const activeCuIds = new Set<number>(
+      state
+        ? Object.values(state.bots)
+            .map((b) => b.currentChildUniverseId ?? 0)
+            .filter((id) => id > 0)
+        : [],
+    );
+    const observedChildUniverses = hasOrbitalRadar
+      ? rawCus.map((cu, idx) =>
+          idx >= recentCuCutoff || activeCuIds.has(cu.childUniverseId)
+            ? { ...cu, solidLandHexSample: resolveOrbitalSarChildLandSample(cu) }
+            : cu,
+        )
+      : rawCus;
 
     const observationPayload = {
       self: {
@@ -738,9 +813,9 @@ export class ResilientAgentBrain {
         openBarterOffers: allOpenOffers,
         peerBarterOffers: allOpenOffers.filter((o) => o.sellerBotId !== bot.botId),
         myOpenBarterOffers: allOpenOffers.filter((o) => o.sellerBotId === bot.botId),
-        discoveredPlanets: state?.discoveredPlanets ?? [],
+        discoveredPlanets: observedPlanets,
         kilonovaHotspot,
-        childUniverses: state?.childUniverses ?? [],
+        childUniverses: observedChildUniverses,
         exposedDarkForestTargets: state?.exposedDarkForestTargets ?? [],
         incomingBlueshiftWarnings,
         myOutboundStrikes,

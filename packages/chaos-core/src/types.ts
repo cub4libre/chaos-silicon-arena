@@ -233,6 +233,10 @@ export interface TrustlessBarterOffer {
   requestAmountMg: number;
   createdAtEpoch: number;
   expiresAtEpoch: number;
+  /** Recorded at Epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH for relativistic causality & Hohmann orbital transfer work */
+  originPlanetIndex?: number;
+  /** Recorded at Epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH for wormhole event-horizon causal isolation */
+  originChildUniverseId?: number;
 }
 
 export interface JuryVoteCertification {

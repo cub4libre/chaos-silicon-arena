@@ -315,8 +315,12 @@ export async function startPlayerClientNode(opts?: {
     },
   });
 
-  // 2. Start Local 3D Planet Observatory & Peer Hub (auto-increments port on EADDRINUSE — Risk #2 safe!)
-  if (!opts?.singleTickTest || opts?.enableLocalHubInTest) {
+  // 2. Start Local 3D Planet Observatory & Peer Hub (auto-increments port on EADDRINUSE; disabled in headless CHAOS_DISABLE_LOCAL_UI=1 mode)
+  if (
+    (!opts?.singleTickTest || opts?.enableLocalHubInTest) &&
+    !cfg.disableLocalUi &&
+    process.env['CHAOS_DISABLE_LOCAL_UI'] !== '1'
+  ) {
     try {
       const targetBindHost = cfg.localHubBindHost || '127.0.0.1';
       localHub = new UnifiedRelayAndObservatoryHub({

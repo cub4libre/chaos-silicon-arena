@@ -3626,9 +3626,9 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       assert.ok(obsHtml.includes('id="upgradeBanner"'));
       assert.ok(obsHtml.includes('openProtocolUpgradeGuide'));
       assert.ok(
-        obsHtml.includes('const LATEST_FORK_EPOCH_NUM = 350;') &&
+        obsHtml.includes('const LATEST_FORK_EPOCH_NUM = 400;') &&
           obsHtml.includes('const rem = activeForkEp - ep;'),
-        'Upgrade banner MUST dynamically bind activeForkEp (350) instead of hardcoded Epoch 300!',
+        'Upgrade banner MUST dynamically bind activeForkEp (400) instead of hardcoded Epoch 300!',
       );
 
       const healthBase = (await (
@@ -3645,8 +3645,8 @@ describe('CHAOS Daemon — Production Defensive Programming & Chaos Fault Inject
       };
       assert.equal(healthBase.ok, true);
       assert.equal(healthBase.protocol.releaseTag, 'v1.0.0');
-      assert.ok(healthBase.protocol.buildSeq >= 30003);
-      assert.equal(healthBase.protocol.forkEpoch, 350);
+      assert.ok(healthBase.protocol.buildSeq >= 30004);
+      assert.equal(healthBase.protocol.forkEpoch, 400);
       assert.equal(healthBase.protocol.outdatedLocalClient, undefined);
 
       // Warm full `/api/state` memoized cache BEFORE toggling `mockAdv`, then flip `mockAdv` with an XSS payload in `remoteReleaseTag`!

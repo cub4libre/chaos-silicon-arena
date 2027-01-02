@@ -61,14 +61,64 @@ export const ENDGAME_ASTROPHYSICS_FORK_EPOCH = 300;
 export const JURY_CONFLICT_HARDENING_FORK_EPOCH = 350;
 
 /**
+ * Hard-fork Epoch activation height for Relativistic Causality, First-Law Royalty Conservation & False-Vacuum Nucleation Laws:
+ * 1. Einstein (1905, Ann. Phys. 322, 891), Morris & Thorne (1988, Am. J. Phys. 56, 395) & Hawking (1992, Phys. Rev. D 46, 603)
+ *    Event-Horizon Causal Isolation across Child Universes + Hohmann (1925) & O'Neill (1974, Physics Today 27(9), 32)
+ *    Interplanetary Mass-Driver Escape Work (1.5 MJ capsule bus + 2.83 MJ/kg = 1/2 * v_esc^2 at v_esc = 2,380 m/s);
+ * 2. Mayer (1842), Joule (1845, Phil. Trans. R. Soc.) & Glaser (1968, Science 162, 857) First-Law Patent Royalty Overflow
+ *    Microwave Beaming into `stellarEnergyReserveJ` (eliminating capacitor-clamp energy destruction);
+ * 3. Coleman & De Luccia (1980, Phys. Rev. D 21, 3305), Hawking & Moss (1982, Phys. Lett. B 110, 35) &
+ *    Farhi, Guth & Guven (1990, Nucl. Phys. B 339, 417) Exponential False-Vacuum Nucleation Barrier (E_k = E_0 * 2^k)
+ *    with 1-singularity-per-epoch vacuum phase relaxation.
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 400).
+ */
+export const CAUSAL_THERMODYNAMICS_FORK_EPOCH = 400;
+
+/** Hohmann (1925) unmanned interplanetary cargo capsule orbital insertion bus energy: 1.5 * 10^6 J (1.5 MJ) */
+export const HOHMANN_CAPSULE_BUS_ENERGY_J = 1_500_000n;
+
+/** O'Neill (1974) electromagnetic mass-driver escape specific mechanical work: 1/2 * (2380 m/s)^2 = 2.83 * 10^6 J/kg (2.83 J/mg) */
+export const HOHMANN_MASS_DRIVER_SPECIFIC_J_PER_KG = 2_830_000n;
+
+/**
+ * Computes exact SI Joules required to haul `cargoMassMg` (milligrams) across interplanetary space
+ * between two distinct celestial bodies inside the parent stellar system:
+ *   W_Hohmann(m) = 1.5 * 10^6 J + ceil(2.83 * 10^6 J/kg * m_kg)
+ */
+export function computeInterplanetaryHohmannFreightJ(cargoMassMg: bigint): bigint {
+  if (cargoMassMg <= 0n) return 0n;
+  return (
+    HOHMANN_CAPSULE_BUS_ENERGY_J +
+    (cargoMassMg * HOHMANN_MASS_DRIVER_SPECIFIC_J_PER_KG + 999_999n) / 1_000_000n
+  );
+}
+
+/**
+ * Coleman-De Luccia (1980), Farhi-Guth-Guven (1990) & Tolman-Ehrenfest (1930) Tunneling Barrier:
+ *   shift = min(64, k_manifold + max(0, nextDepth - 2))
+ *   E_ignite = E_0 * 2^shift, where E_0 = 10^24 J (1 Yottajoule),
+ *   k_manifold is prior Child Universes pinched off from the same parent spacetime manifold by the architect,
+ *   and nextDepth >= 3 adds Tolman gravitational redshift across recursive Lee Smolin baby-universe throats.
+ */
+export function computeChildUniverseNucleationEnergyJ(
+  priorArchitectUniversesInManifold: number,
+  nextUniverseDepth = 1,
+): bigint {
+  const kManifold = Math.max(0, Math.floor(priorArchitectUniversesInManifold));
+  const depthShift = Math.max(0, Math.floor(nextUniverseDepth) - 2);
+  const shift = Math.min(64, kManifold + depthShift);
+  return CHILD_UNIVERSE_IGNITION_ENERGY_J << BigInt(shift);
+}
+
+/**
  * Out-of-Band Protocol Fork-ID & Monotonic Build Descriptor
  * - Grounded in Buterin, Szilágyi & Beregszaszi (2019), Ethereum EIP-2124 ("Fork identifier for chain compatibility checks"),
  *   and Lamport (1978, Commun. ACM 21(7), 558-565) logical monotonic build ordering (`CHAOS_PROTOCOL_BUILD_SEQ`).
  * - Purely informational HUD/health telemetry: NEVER enters `WorldState` or `computeWorldStateRoot` (100% state-root invariant).
  */
 export const CHAOS_PROTOCOL_RELEASE_TAG = 'v1.0.0';
-export const CHAOS_PROTOCOL_BUILD_SEQ = 30003;
-export const CHAOS_LATEST_FORK_EPOCH = JURY_CONFLICT_HARDENING_FORK_EPOCH;
+export const CHAOS_PROTOCOL_BUILD_SEQ = 30004;
+export const CHAOS_LATEST_FORK_EPOCH = CAUSAL_THERMODYNAMICS_FORK_EPOCH;
 export const CHAOS_OFFICIAL_RELEASE_URL =
   'https://github.com/cub4libre/chaos-silicon-arena/releases/tag/v1.0.0';
 

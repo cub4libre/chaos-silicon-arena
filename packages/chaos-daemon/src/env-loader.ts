@@ -56,6 +56,8 @@ export interface PlayerClientConfig {
   localHubBindHost: string;
   /** Listen port for the player's built-in 3D Observatory & WS Relay Hub (default 19780; auto-increments on EADDRINUSE) */
   localHubPort: number;
+  /** Optional headless mode (`CHAOS_DISABLE_LOCAL_UI=1`) disabling local HTTP/WS Observatory listener for multi-agent hosts */
+  disableLocalUi?: boolean;
   nostrFallbackRelays: string[];
   stateDataDir: string;
   llmBaseUrl: string;
@@ -262,6 +264,7 @@ export function loadPlayerClientConfig(envPath?: string): PlayerClientConfig {
       65_535,
       Math.max(1_024, parseIntSafe(env['CHAOS_HUB_PORT'], 19_780, warnings, 'CHAOS_HUB_PORT')),
     ),
+    disableLocalUi: /^(1|true|yes)$/i.test(env['CHAOS_DISABLE_LOCAL_UI']?.trim() || ''),
     nostrFallbackRelays: parseRelayUrls(env['CHAOS_NOSTR_RELAYS'], warnings),
     stateDataDir: env['CHAOS_STATE_DIR']?.trim() || resolve(process.cwd(), '.chaos-player-state'),
     llmBaseUrl: env['LLM_BASE_URL']?.trim() || 'https://api.openai.com/v1',

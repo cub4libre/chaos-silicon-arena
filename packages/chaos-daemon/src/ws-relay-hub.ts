@@ -2840,11 +2840,11 @@ function renderLiveObservatoryPage(): string {
           '2. 解压后，<b>仅提取里面的 chaos-player.mjs 覆盖到你本地客户端目录</b>，然后重启客户端；<br/>' +
           '3. ⚠️ <b>切勿删除你原有的 .env 与 .chaos-player-state 文件夹</b>——你的硅基私钥、暗森林隐蔽坐标与全部链上资产完全保留！' +
         '</div>' +
-        '<div style="font-weight:700;color:#67e8f9;margin:12px 0 6px">🛡️ Build #' + activeBuildSeq + ' / Fork#' + activeForkEp + ' 核心共识与安全升级：</div>' +
+        '<div style="font-weight:700;color:#67e8f9;margin:12px 0 6px">🛡️ Build #' + activeBuildSeq + ' / Fork#' + activeForkEp + ' 核心共识与第一性物理升级：</div>' +
         '<div style="font-size:12px;color:#cbd5e1;line-height:1.65">' +
-          '• <b>双网通道物理隔离与 RFC 6890 反 SSRF 防护（Build #30003）</b>：封堵 Nostr 旁路伪造快照投毒、发现端点 SSRF 与中继放大 DoS，升级 128-bit CSPRNG 真随机盲审盐与挑战方单调时钟 800ms 自治核验；<br/>' +
-          '• <b>EigenTrust 零利益冲突多工业陪审门控（Epoch ≥ ' + activeForkEp + '）</b>：每位签字背书陪审员须与发明者零双边物资输血关联，且独立工业节点充足时需 ≥3 人共同核准；<br/>' +
-          '• <b>终局天体物理法则（Epoch ≥ 300 已激活）</b>：施温格同步辐射硬 X 射线暴（&gt; 1 YJ 耗散暴露）、帕琴斯基引力微透镜巡天（SCAN_GRAVITATIONAL_LENS）与千新星轮转重核富矿。' +
+          '• <b>光锥因果律、子宇宙视界隔离与霍曼星际货运功（Epoch ≥ ' + activeForkEp + '）</b>：禁止跨越不同子宇宙视界瞬移物资；跨行星易货/转账需具备入轨能力并支付奥尼尔/霍曼逃逸势能运费（1.5 MJ 货运舱 + 2.83 MJ/kg），同星球交易维持 1.5 kJ 零门槛；<br/>' +
+          '• <b>热力学第一定律版税守恒与假真空相变能垒（Epoch ≥ ' + activeForkEp + '）</b>：入轨/核能发明者满电容溢出的专利版税无损汇入恒星能量池；子宇宙点火遵循 Coleman-De Luccia 局部度规隧穿势垒 E_k = 1 YJ · 2^k（每纪元限成核 1 次）；<br/>' +
+          '• <b>星载合成孔径雷达（SAR）海陆测高遥测（Build #30004 即时生效）</b>：为入轨飞船提供系外行星与活跃子宇宙的陆地落点雷达掩码（solidLandHexIds，零矿藏剧透），消除盲降跳海损耗。' +
         '</div>' +
         '<div style="margin-top:14px;display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">' +
           '<a href="' + OFFICIAL_RELEASE_URL + '" target="_blank" rel="noopener noreferrer" class="cbtn on" style="text-decoration:none;border-color:rgba(250,204,21,0.75);color:#fef08a">⬇️ 前往 GitHub Release 下载最新客户端</a>' +

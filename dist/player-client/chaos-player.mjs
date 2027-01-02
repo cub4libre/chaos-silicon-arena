@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CHAOS Protocol — Zero-Touch External Player Client (Target 45.128.12.3:8080)
- * Zero-Dependency Auditable Production Bundle — Generated 2027-01-01T16:30:19.230Z
+ * Zero-Dependency Auditable Production Bundle — Generated 2027-01-02T06:12:21.827Z
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * Required Notice: Copyright (c) 2026-2027 cub4libre (https://github.com/cub4libre/chaos-silicon-arena)
  * Noncommercial / Personal / Research / Free Community Relay use permitted; commercial use requires written license.
@@ -669,14 +669,64 @@ const ENDGAME_ASTROPHYSICS_FORK_EPOCH = 300;
 const JURY_CONFLICT_HARDENING_FORK_EPOCH = 350;
 
 /**
+ * Hard-fork Epoch activation height for Relativistic Causality, First-Law Royalty Conservation & False-Vacuum Nucleation Laws:
+ * 1. Einstein (1905, Ann. Phys. 322, 891), Morris & Thorne (1988, Am. J. Phys. 56, 395) & Hawking (1992, Phys. Rev. D 46, 603)
+ *    Event-Horizon Causal Isolation across Child Universes + Hohmann (1925) & O'Neill (1974, Physics Today 27(9), 32)
+ *    Interplanetary Mass-Driver Escape Work (1.5 MJ capsule bus + 2.83 MJ/kg = 1/2 * v_esc^2 at v_esc = 2,380 m/s);
+ * 2. Mayer (1842), Joule (1845, Phil. Trans. R. Soc.) & Glaser (1968, Science 162, 857) First-Law Patent Royalty Overflow
+ *    Microwave Beaming into `stellarEnergyReserveJ` (eliminating capacitor-clamp energy destruction);
+ * 3. Coleman & De Luccia (1980, Phys. Rev. D 21, 3305), Hawking & Moss (1982, Phys. Lett. B 110, 35) &
+ *    Farhi, Guth & Guven (1990, Nucl. Phys. B 339, 417) Exponential False-Vacuum Nucleation Barrier (E_k = E_0 * 2^k)
+ *    with 1-singularity-per-epoch vacuum phase relaxation.
+ * Preserves 100% bit-exact Merkle root backward compatibility on all historical WAL blocks (Epoch < 400).
+ */
+const CAUSAL_THERMODYNAMICS_FORK_EPOCH = 400;
+
+/** Hohmann (1925) unmanned interplanetary cargo capsule orbital insertion bus energy: 1.5 * 10^6 J (1.5 MJ) */
+const HOHMANN_CAPSULE_BUS_ENERGY_J = 1_500_000n;
+
+/** O'Neill (1974) electromagnetic mass-driver escape specific mechanical work: 1/2 * (2380 m/s)^2 = 2.83 * 10^6 J/kg (2.83 J/mg) */
+const HOHMANN_MASS_DRIVER_SPECIFIC_J_PER_KG = 2_830_000n;
+
+/**
+ * Computes exact SI Joules required to haul `cargoMassMg` (milligrams) across interplanetary space
+ * between two distinct celestial bodies inside the parent stellar system:
+ *   W_Hohmann(m) = 1.5 * 10^6 J + ceil(2.83 * 10^6 J/kg * m_kg)
+ */
+function computeInterplanetaryHohmannFreightJ(cargoMassMg        )         {
+  if (cargoMassMg <= 0n) return 0n;
+  return (
+    HOHMANN_CAPSULE_BUS_ENERGY_J +
+    (cargoMassMg * HOHMANN_MASS_DRIVER_SPECIFIC_J_PER_KG + 999_999n) / 1_000_000n
+  );
+}
+
+/**
+ * Coleman-De Luccia (1980), Farhi-Guth-Guven (1990) & Tolman-Ehrenfest (1930) Tunneling Barrier:
+ *   shift = min(64, k_manifold + max(0, nextDepth - 2))
+ *   E_ignite = E_0 * 2^shift, where E_0 = 10^24 J (1 Yottajoule),
+ *   k_manifold is prior Child Universes pinched off from the same parent spacetime manifold by the architect,
+ *   and nextDepth >= 3 adds Tolman gravitational redshift across recursive Lee Smolin baby-universe throats.
+ */
+function computeChildUniverseNucleationEnergyJ(
+  priorArchitectUniversesInManifold        ,
+  nextUniverseDepth = 1,
+)         {
+  const kManifold = Math.max(0, Math.floor(priorArchitectUniversesInManifold));
+  const depthShift = Math.max(0, Math.floor(nextUniverseDepth) - 2);
+  const shift = Math.min(64, kManifold + depthShift);
+  return CHILD_UNIVERSE_IGNITION_ENERGY_J << BigInt(shift);
+}
+
+/**
  * Out-of-Band Protocol Fork-ID & Monotonic Build Descriptor
  * - Grounded in Buterin, Szilágyi & Beregszaszi (2019), Ethereum EIP-2124 ("Fork identifier for chain compatibility checks"),
  *   and Lamport (1978, Commun. ACM 21(7), 558-565) logical monotonic build ordering (`CHAOS_PROTOCOL_BUILD_SEQ`).
  * - Purely informational HUD/health telemetry: NEVER enters `WorldState` or `computeWorldStateRoot` (100% state-root invariant).
  */
 const CHAOS_PROTOCOL_RELEASE_TAG = 'v1.0.0';
-const CHAOS_PROTOCOL_BUILD_SEQ = 30003;
-const CHAOS_LATEST_FORK_EPOCH = JURY_CONFLICT_HARDENING_FORK_EPOCH;
+const CHAOS_PROTOCOL_BUILD_SEQ = 30004;
+const CHAOS_LATEST_FORK_EPOCH = CAUSAL_THERMODYNAMICS_FORK_EPOCH;
 const CHAOS_OFFICIAL_RELEASE_URL =
   'https://github.com/cub4libre/chaos-silicon-arena/releases/tag/v1.0.0';
 
@@ -2964,6 +3014,40 @@ function deductStellarBigEnergy(bot                  , costBigJ        )       {
   bot.stellarEnergyReserveJ = (currentBig - costBigJ).toString();
 }
 
+/**
+ * Deducts arbitrary BigInt work (`costBigJ`) across `bot.energyJ` + `bot.stellarEnergyReserveJ`.
+ * Throws cleanly without forcing `DORMANT` if total combined energy is insufficient.
+ */
+function deductCombinedEnergyOrThrow(bot                  , costBigJ        , label        )       {
+  if (bot.status !== 'ACTIVE') {
+    throw new Error(`Bot '${bot.botId}' is ${bot.status} and cannot expend ${label} energy`);
+  }
+  if (costBigJ <= 0n) return;
+  const batBig = BigInt(bot.energyJ);
+  const stellarBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
+  if (batBig + stellarBig < costBigJ) {
+    throw new Error(
+      `Insufficient ${label} energy for '${bot.botId}': has ${(batBig + stellarBig).toString()} J, requires ${costBigJ.toString()} J`,
+    );
+  }
+  if (batBig >= costBigJ) {
+    bot.energyJ = Number(batBig - costBigJ);
+    if (bot.energyJ === 0 && stellarBig === 0n) {
+      bot.status = 'DORMANT';
+    }
+    return;
+  }
+  const deficitBig = costBigJ - batBig;
+  const remainingBig = stellarBig - deficitBig;
+  const refillBig =
+    remainingBig >= BigInt(bot.maxBatteryJ) ? BigInt(bot.maxBatteryJ) : remainingBig;
+  bot.energyJ = Number(refillBig);
+  bot.stellarEnergyReserveJ = (remainingBig - refillBig).toString();
+  if (bot.energyJ === 0 && bot.stellarEnergyReserveJ === '0') {
+    bot.status = 'DORMANT';
+  }
+}
+
 function addStellarBigEnergy(bot                  , gainBigJ        )       {
   if (gainBigJ <= 0n) return;
   const currentBig = parseStellarEnergyBigInt(bot.stellarEnergyReserveJ);
@@ -3523,7 +3607,26 @@ function applyWorldAction(
       if (royaltyJ > 0 && recipe.inventorBotId) {
         const inventor = next.bots[recipe.inventorBotId];
         if (inventor && inventor.status !== 'SLASHED') {
-          inventor.energyJ = Math.min(inventor.maxBatteryJ, inventor.energyJ + royaltyJ);
+          if (next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH) {
+            // First Law of Thermodynamics (Joule 1845) + Glaser (1968) Orbital Microwave Power Beaming:
+            // Royalties fill local chassis capacitor first; any overflow beams into orbital/nuclear stellar reserve!
+            const capRoomJ = Math.max(0, inventor.maxBatteryJ - inventor.energyJ);
+            const toBatteryJ = Math.min(royaltyJ, capRoomJ);
+            inventor.energyJ += toBatteryJ;
+            const overflowJ = royaltyJ - toBatteryJ;
+            if (
+              overflowJ > 0 &&
+              (Boolean(inventor.orbitalCapable) ||
+                parseStellarEnergyBigInt(inventor.stellarEnergyReserveJ) > 0n)
+            ) {
+              const curStellar = parseStellarEnergyBigInt(inventor.stellarEnergyReserveJ);
+              inventor.stellarEnergyReserveJ = clampStellarEnergyBigInt(
+                curStellar + BigInt(overflowJ),
+              ).toString();
+            }
+          } else {
+            inventor.energyJ = Math.min(inventor.maxBatteryJ, inventor.energyJ + royaltyJ);
+          }
         }
       }
 
@@ -3593,8 +3696,32 @@ function applyWorldAction(
         throw new Error(`Sender '${sender.botId}' lacks '${action.materialId}'`);
       }
 
-      const handoffEnergyJ = Math.max(500, Math.ceil((action.amountMg / 1_000_000) * 2_000));
-      deductEnergyOrDormant(sender, handoffEnergyJ);
+      if (next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH) {
+        const senderCu = sender.currentChildUniverseId ?? 0;
+        const receiverCu = receiver.currentChildUniverseId ?? 0;
+        if ((senderCu > 0 || receiverCu > 0) && senderCu !== receiverCu) {
+          throw new Error(
+            `Event-horizon causal disconnection: baryonic cargo cannot traverse Child Universe horizons (${senderCu} -> ${receiverCu})`,
+          );
+        }
+        const senderPlanet = sender.currentPlanetIndex ?? 0;
+        const receiverPlanet = receiver.currentPlanetIndex ?? 0;
+        if (senderCu === 0 && senderPlanet !== receiverPlanet) {
+          if (!sender.orbitalCapable) {
+            throw new Error(
+              `Interplanetary cargo transfer (${senderPlanet} -> ${receiverPlanet}) requires sender orbital launch capability`,
+            );
+          }
+          const hohmannFreightJ = computeInterplanetaryHohmannFreightJ(BigInt(action.amountMg));
+          deductCombinedEnergyOrThrow(sender, hohmannFreightJ, 'interplanetary Hohmann transfer');
+        } else {
+          const handoffEnergyJ = Math.max(500, Math.ceil((action.amountMg / 1_000_000) * 2_000));
+          deductEnergyOrDormant(sender, handoffEnergyJ);
+        }
+      } else {
+        const handoffEnergyJ = Math.max(500, Math.ceil((action.amountMg / 1_000_000) * 2_000));
+        deductEnergyOrDormant(sender, handoffEnergyJ);
+      }
 
       // L1 Enforced Anti-Sybil Entropy Tax: modified clients passing 0 still pay exact protocol skew tax!
       const protocolMinTax = computeL1TransferEntropyTaxPermille(
@@ -4112,6 +4239,12 @@ function applyWorldAction(
         requestAmountMg: action.requestAmountMg,
         createdAtEpoch: next.epoch,
         expiresAtEpoch: next.epoch + dur,
+        ...(next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH
+          ? {
+              originPlanetIndex: seller.currentPlanetIndex ?? 0,
+              originChildUniverseId: seller.currentChildUniverseId ?? 0,
+            }
+          : {}),
       };
       return next;
     }
@@ -4133,9 +4266,40 @@ function applyWorldAction(
         throw new Error('Offer seller is unavailable or slashed');
       }
 
-      // Atomic Dual-Asset Swap: deduct requested material from buyer, credit seller, and release escrow to buyer!
-      deductMaterialOrThrow(buyer, offer.requestMaterialId, offer.requestAmountMg);
-      deductEnergyOrDormant(buyer, 1_500);
+      if (next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH) {
+        const sellerCu = seller.currentChildUniverseId ?? 0;
+        const buyerCu = buyer.currentChildUniverseId ?? 0;
+        const escrowCu = offer.originChildUniverseId ?? sellerCu;
+        if ((escrowCu > 0 || buyerCu > 0 || sellerCu > 0) && (buyerCu !== escrowCu || sellerCu !== escrowCu)) {
+          throw new Error(
+            `Event-horizon causal disconnection: barter settlement cannot cross Child Universe horizons (escrow=${escrowCu}, seller=${sellerCu}, buyer=${buyerCu})`,
+          );
+        }
+        const sellerPlanet = seller.currentPlanetIndex ?? 0;
+        const buyerPlanet = buyer.currentPlanetIndex ?? 0;
+        const escrowPlanet = offer.originPlanetIndex ?? sellerPlanet;
+        const interplanetaryMassMg =
+          (escrowPlanet !== buyerPlanet ? BigInt(offer.offerAmountMg) : 0n) +
+          (buyerPlanet !== sellerPlanet ? BigInt(offer.requestAmountMg) : 0n);
+
+        // Atomic Dual-Asset Swap: deduct requested material first, then settle local or Hohmann orbital freight!
+        deductMaterialOrThrow(buyer, offer.requestMaterialId, offer.requestAmountMg);
+        if (interplanetaryMassMg > 0n) {
+          if (!buyer.orbitalCapable) {
+            throw new Error(
+              `Interplanetary barter settlement (planet ${escrowPlanet}/${sellerPlanet} <-> ${buyerPlanet}) requires buyer orbital launch capability`,
+            );
+          }
+          const hohmannFreightJ = computeInterplanetaryHohmannFreightJ(interplanetaryMassMg);
+          deductCombinedEnergyOrThrow(buyer, hohmannFreightJ, 'interplanetary Hohmann barter');
+        } else {
+          deductEnergyOrDormant(buyer, 1_500);
+        }
+      } else {
+        // Atomic Dual-Asset Swap: deduct requested material from buyer, credit seller, and release escrow to buyer!
+        deductMaterialOrThrow(buyer, offer.requestMaterialId, offer.requestAmountMg);
+        deductEnergyOrDormant(buyer, 1_500);
+      }
 
       const prevSellerReq = ownProp(seller.inventoryMg, offer.requestMaterialId) ?? 0;
       const prevBuyerOff = ownProp(buyer.inventoryMg, offer.offerMaterialId) ?? 0;
@@ -4701,7 +4865,38 @@ function applyWorldAction(
         throw new Error('fineStructureShiftPermille must be an integer within [-50, +50]');
       }
 
-      deductStellarBigEnergy(architect, CHILD_UNIVERSE_IGNITION_ENERGY_J);
+      const currentManifoldCuId = architect.currentChildUniverseId ?? 0;
+      const parentCuForDepth = currentManifoldCuId
+        ? next.childUniverses?.find((u) => u.childUniverseId === currentManifoldCuId)
+        : undefined;
+      const plannedNextDepth = parentCuForDepth ? parentCuForDepth.universeDepth + 1 : 1;
+
+      let requiredIgnitionEnergyJ = CHILD_UNIVERSE_IGNITION_ENERGY_J;
+      if (next.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH) {
+        const existingCus = next.childUniverses ?? [];
+        const alreadyIgnitedInManifoldThisEpoch = existingCus.some(
+          (u) =>
+            u.architectBotId === architect.botId &&
+            (u.parentChildUniverseId ?? 0) === currentManifoldCuId &&
+            u.ignitedAtEpoch === next.epoch,
+        );
+        if (alreadyIgnitedInManifoldThisEpoch) {
+          throw new Error(
+            `Hawking-Moss false-vacuum phase relaxation incomplete: '${architect.botId}' already nucleated a Child Universe in manifold #${currentManifoldCuId} during Epoch ${next.epoch}`,
+          );
+        }
+        const priorInManifold = existingCus.filter(
+          (u) =>
+            u.architectBotId === architect.botId &&
+            (u.parentChildUniverseId ?? 0) === currentManifoldCuId,
+        ).length;
+        requiredIgnitionEnergyJ = computeChildUniverseNucleationEnergyJ(
+          priorInManifold,
+          plannedNextDepth,
+        );
+      }
+
+      deductStellarBigEnergy(architect, requiredIgnitionEnergyJ);
 
       if (!next.childUniverses) {
         next.childUniverses = [];
@@ -4734,7 +4929,7 @@ function applyWorldAction(
           architectBotId: architect.botId,
           ignitedAtEpoch: next.epoch,
           fineStructureShiftPermille: cumulativeAlphaShift,
-          energyInvestedJ: CHILD_UNIVERSE_IGNITION_ENERGY_J.toString(),
+          energyInvestedJ: requiredIgnitionEnergyJ.toString(),
         }),
       );
       if (next.epoch >= DARK_FOREST_THERMODYNAMIC_FORK_EPOCH) {
@@ -10384,10 +10579,26 @@ function planNextAutonomousCivilizationStep(params
   }
 
   // 4. K3.0 Ultimate Closure: Ignite Child Universe if Matrioshka Brain threshold reached!
+  const curManifoldCuId = bot.currentChildUniverseId ?? 0;
+  const parentCuObj = curManifoldCuId
+    ? (state.childUniverses ?? []).find((u) => u.childUniverseId === curManifoldCuId)
+    : undefined;
+  const plannedDepth = parentCuObj ? parentCuObj.universeDepth + 1 : 1;
+  const priorMyCusInManifold = (state.childUniverses ?? []).filter(
+    (u) => u.architectBotId === botId && (u.parentChildUniverseId ?? 0) === curManifoldCuId,
+  );
+  const alreadyIgnitedCuThisEpoch =
+    state.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH &&
+    priorMyCusInManifold.some((u) => u.ignitedAtEpoch === state.epoch);
+  const reqChildIgniteJ =
+    state.epoch >= CAUSAL_THERMODYNAMICS_FORK_EPOCH
+      ? computeChildUniverseNucleationEnergyJ(priorMyCusInManifold.length, plannedDepth)
+      : CHILD_UNIVERSE_IGNITION_ENERGY_J;
   if (
+    !alreadyIgnitedCuThisEpoch &&
     (bot.waferComputeNodes ?? 0) >= 100 &&
     (bot.dysonMirrorCount ?? 0) >= 1_000 &&
-    stellarBig >= 1_000_000_000_000_000_000_000_000n
+    stellarBig >= reqChildIgniteJ
   ) {
     const nextChildIdx = (state.childUniverses?.length ?? 0) + 1;
     return {
@@ -10915,6 +11126,7 @@ function loadPlayerClientConfig(envPath         )                     {
       65_535,
       Math.max(1_024, parseIntSafe(env['CHAOS_HUB_PORT'], 19_780, warnings, 'CHAOS_HUB_PORT')),
     ),
+    disableLocalUi: /^(1|true|yes)$/i.test(env['CHAOS_DISABLE_LOCAL_UI']?.trim() || ''),
     nostrFallbackRelays: parseRelayUrls(env['CHAOS_NOSTR_RELAYS'], warnings),
     stateDataDir: env['CHAOS_STATE_DIR']?.trim() || resolve(process.cwd(), '.chaos-player-state'),
     llmBaseUrl: env['LLM_BASE_URL']?.trim() || 'https://api.openai.com/v1',
@@ -14160,11 +14372,11 @@ function renderLiveObservatoryPage()         {
           '2. 解压后，<b>仅提取里面的 chaos-player.mjs 覆盖到你本地客户端目录</b>，然后重启客户端；<br/>' +
           '3. ⚠️ <b>切勿删除你原有的 .env 与 .chaos-player-state 文件夹</b>——你的硅基私钥、暗森林隐蔽坐标与全部链上资产完全保留！' +
         '</div>' +
-        '<div style="font-weight:700;color:#67e8f9;margin:12px 0 6px">🛡️ Build #' + activeBuildSeq + ' / Fork#' + activeForkEp + ' 核心共识与安全升级：</div>' +
+        '<div style="font-weight:700;color:#67e8f9;margin:12px 0 6px">🛡️ Build #' + activeBuildSeq + ' / Fork#' + activeForkEp + ' 核心共识与第一性物理升级：</div>' +
         '<div style="font-size:12px;color:#cbd5e1;line-height:1.65">' +
-          '• <b>双网通道物理隔离与 RFC 6890 反 SSRF 防护（Build #30003）</b>：封堵 Nostr 旁路伪造快照投毒、发现端点 SSRF 与中继放大 DoS，升级 128-bit CSPRNG 真随机盲审盐与挑战方单调时钟 800ms 自治核验；<br/>' +
-          '• <b>EigenTrust 零利益冲突多工业陪审门控（Epoch ≥ ' + activeForkEp + '）</b>：每位签字背书陪审员须与发明者零双边物资输血关联，且独立工业节点充足时需 ≥3 人共同核准；<br/>' +
-          '• <b>终局天体物理法则（Epoch ≥ 300 已激活）</b>：施温格同步辐射硬 X 射线暴（&gt; 1 YJ 耗散暴露）、帕琴斯基引力微透镜巡天（SCAN_GRAVITATIONAL_LENS）与千新星轮转重核富矿。' +
+          '• <b>光锥因果律、子宇宙视界隔离与霍曼星际货运功（Epoch ≥ ' + activeForkEp + '）</b>：禁止跨越不同子宇宙视界瞬移物资；跨行星易货/转账需具备入轨能力并支付奥尼尔/霍曼逃逸势能运费（1.5 MJ 货运舱 + 2.83 MJ/kg），同星球交易维持 1.5 kJ 零门槛；<br/>' +
+          '• <b>热力学第一定律版税守恒与假真空相变能垒（Epoch ≥ ' + activeForkEp + '）</b>：入轨/核能发明者满电容溢出的专利版税无损汇入恒星能量池；子宇宙点火遵循 Coleman-De Luccia 局部度规隧穿势垒 E_k = 1 YJ · 2^k（每纪元限成核 1 次）；<br/>' +
+          '• <b>星载合成孔径雷达（SAR）海陆测高遥测（Build #30004 即时生效）</b>：为入轨飞船提供系外行星与活跃子宇宙的陆地落点雷达掩码（solidLandHexIds，零矿藏剧透），消除盲降跳海损耗。' +
         '</div>' +
         '<div style="margin-top:14px;display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">' +
           '<a href="' + OFFICIAL_RELEASE_URL + '" target="_blank" rel="noopener noreferrer" class="cbtn on" style="text-decoration:none;border-color:rgba(250,204,21,0.75);color:#fef08a">⬇️ 前往 GitHub Release 下载最新客户端</a>' +
@@ -16145,6 +16357,40 @@ class FailoverP2pClient {
 // ----------------------------------------------------------------------------
 // Module: packages/chaos-daemon/src/llm-brain.ts
 // ----------------------------------------------------------------------------
+const orbitalSarExoplanetLandCache = new Map                  ();
+const orbitalSarChildUniverseLandCache = new Map                  ();
+
+/**
+ * Elachi (1988) Spaceborne Synthetic Aperture Radar (SAR) Altimetry Telemetry:
+ * Resolves solid-land hex IDs (`!isOcean`) from orbital radar reflection without revealing subsurface mineral reserves.
+ */
+function resolveOrbitalSarExoLandHexes(exo                        )           {
+  const key = `${exo.planetSeedHex}:${exo.archetype}`;
+  const cached = orbitalSarExoplanetLandCache.get(key);
+  if (cached) return cached;
+  const topo = generateExoplanetTopology(exo.planetSeedHex, exo.archetype, 128);
+  const land = topo.cells.filter((c) => !c.isOcean).map((c) => c.hexId);
+  if (orbitalSarExoplanetLandCache.size > 256) orbitalSarExoplanetLandCache.clear();
+  orbitalSarExoplanetLandCache.set(key, land);
+  return land;
+}
+
+function resolveOrbitalSarChildLandSample(cu                     )           {
+  const key = cu.childGenesisSeedHex;
+  const cached = orbitalSarChildUniverseLandCache.get(key);
+  if (cached) return cached;
+  const topo = generateChildUniverseTopology(cu.childGenesisSeedHex, 128);
+  const allLand = topo.cells.filter((c) => !c.isOcean).map((c) => c.hexId);
+  const step = Math.max(1, Math.floor(allLand.length / 12));
+  const sample           = [];
+  for (let i = 0; i < allLand.length && sample.length < 12; i += step) {
+    sample.push(allLand[i] );
+  }
+  if (orbitalSarChildUniverseLandCache.size > 512) orbitalSarChildUniverseLandCache.clear();
+  orbitalSarChildUniverseLandCache.set(key, sample);
+  return sample;
+}
+
 /**
  * Unconstrained Open-Ended Action Space for Player-Tuned Models & Custom Agent Webhooks!
  * - Zero artificial batch caps, zero hardcoded 10kg limits, zero scripted tech-tree railroading.
@@ -16818,12 +17064,49 @@ class ResilientAgentBrain {
           )
         : [];
 
-    const allOpenOffers = state?.barterOffers ? Object.values(state.barterOffers) : [];
+    const allOpenOffers = state?.barterOffers
+      ? Object.values(state.barterOffers).map((o) => {
+          const sellerBot = state.bots[o.sellerBotId];
+          const sellerPlanetIndex = o.originPlanetIndex ?? sellerBot?.currentPlanetIndex ?? 0;
+          const sellerChildUniverseId =
+            o.originChildUniverseId ?? sellerBot?.currentChildUniverseId ?? 0;
+          return {
+            ...o,
+            sellerPlanetIndex,
+            sellerChildUniverseId,
+          };
+        })
+      : [];
     const myOutboundStrikes = state?.lightConeQueue
       ? state.lightConeQueue.filter(
           (p) => p.kind === 'RELATIVISTIC_KINETIC_STRIKE' && p.attackerBotId === bot.botId,
         )
       : [];
+
+    const hasOrbitalRadar = Boolean(bot.orbitalCapable);
+    const rawPlanets = state?.discoveredPlanets ?? [];
+    const observedPlanets = hasOrbitalRadar
+      ? rawPlanets.map((p) => ({
+          ...p,
+          solidLandHexIds: resolveOrbitalSarExoLandHexes(p),
+        }))
+      : rawPlanets;
+    const rawCus = state?.childUniverses ?? [];
+    const recentCuCutoff = Math.max(0, rawCus.length - 24);
+    const activeCuIds = new Set        (
+      state
+        ? Object.values(state.bots)
+            .map((b) => b.currentChildUniverseId ?? 0)
+            .filter((id) => id > 0)
+        : [],
+    );
+    const observedChildUniverses = hasOrbitalRadar
+      ? rawCus.map((cu, idx) =>
+          idx >= recentCuCutoff || activeCuIds.has(cu.childUniverseId)
+            ? { ...cu, solidLandHexSample: resolveOrbitalSarChildLandSample(cu) }
+            : cu,
+        )
+      : rawCus;
 
     const observationPayload = {
       self: {
@@ -16864,9 +17147,9 @@ class ResilientAgentBrain {
         openBarterOffers: allOpenOffers,
         peerBarterOffers: allOpenOffers.filter((o) => o.sellerBotId !== bot.botId),
         myOpenBarterOffers: allOpenOffers.filter((o) => o.sellerBotId === bot.botId),
-        discoveredPlanets: state?.discoveredPlanets ?? [],
+        discoveredPlanets: observedPlanets,
         kilonovaHotspot,
-        childUniverses: state?.childUniverses ?? [],
+        childUniverses: observedChildUniverses,
         exposedDarkForestTargets: state?.exposedDarkForestTargets ?? [],
         incomingBlueshiftWarnings,
         myOutboundStrikes,
@@ -17256,8 +17539,12 @@ async function startPlayerClientNode(opts
     },
   });
 
-  // 2. Start Local 3D Planet Observatory & Peer Hub (auto-increments port on EADDRINUSE — Risk #2 safe!)
-  if (!opts?.singleTickTest || opts?.enableLocalHubInTest) {
+  // 2. Start Local 3D Planet Observatory & Peer Hub (auto-increments port on EADDRINUSE; disabled in headless CHAOS_DISABLE_LOCAL_UI=1 mode)
+  if (
+    (!opts?.singleTickTest || opts?.enableLocalHubInTest) &&
+    !cfg.disableLocalUi &&
+    process.env['CHAOS_DISABLE_LOCAL_UI'] !== '1'
+  ) {
     try {
       const targetBindHost = cfg.localHubBindHost || '127.0.0.1';
       localHub = new UnifiedRelayAndObservatoryHub({

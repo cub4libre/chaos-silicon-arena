@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  CAUSAL_THERMODYNAMICS_FORK_EPOCH,
   CHILD_UNIVERSE_IGNITION_ENERGY_J,
   DARK_FOREST_THERMODYNAMIC_FORK_EPOCH,
   DYSON_INFRARED_EXPOSURE_MIRRORS,
@@ -14,6 +15,8 @@ import {
   applyWorldAction,
   canonicalJson,
   cloneWorldStateCow,
+  computeChildUniverseNucleationEnergyJ,
+  computeInterplanetaryHohmannFreightJ,
   computeSynchrotronRadiativeDecayJ,
   computeTransportEnergyJ,
   computeWorldStateRoot,
@@ -2129,5 +2132,232 @@ describe('CHAOS Core — Phase 1 Deterministic Genesis & Physics Engine', () => 
     assert.equal(state.bots['fledgling']!.inventoryMg['hematite_ore']! - preFe, 50 * 625_000);
     assert.equal(state.bots['fledgling']!.inventoryMg['uraninite_ore']! - preU, 50 * 50_000);
     assert.equal(state.bots['fledgling']!.inventoryMg['helium3_regolith']! - preHe, 50 * 50_000);
+  });
+
+  it('Epoch >= 400 Causal Thermodynamics Fork: enforces Child-Universe horizon isolation, Hohmann interplanetary freight, First-Law royalty overflow beaming & Coleman-De Luccia E_0*2^k nucleation barrier while preserving pre-fork invariance', () => {
+    const seed = '77'.repeat(32);
+    const planet = generatePlanet(seed, 64);
+    const land0 = planet.cells.find((c) => c.continentId === 0 && !c.isOcean)!.hexId;
+    let state = createInitialWorldState(seed, 'fork400_anchor');
+    for (const [idx, id] of [
+      [1, 'emperor'],
+      [2, 'merchant'],
+      [3, 'novice'],
+    ] as const) {
+      state = applyWorldAction(state, planet, {
+        type: 'REGISTER_BOT',
+        botId: id,
+        telegramUsername: `@${id}`,
+        ed25519PublicKeyHex: `${idx}`.repeat(64),
+        stakedNanoTon: '5000000000',
+        spawnHexId: land0,
+        locationNonce: `${id}_0`,
+      });
+    }
+
+    // Pre-fork (Epoch 399 < 400): legacy POST_BARTER_OFFER does NOT attach originPlanetIndex/originChildUniverseId (100% Merkle root backward-compat!)
+    state.epoch = CAUSAL_THERMODYNAMICS_FORK_EPOCH - 1;
+    state.bots['emperor']!.inventoryMg['hematite_ore'] = 20_000_000;
+    state.bots['merchant']!.inventoryMg['kaolin_clay'] = 20_000_000;
+    state = applyWorldAction(state, planet, {
+      type: 'POST_BARTER_OFFER',
+      offerId: 'pre_fork_offer',
+      sellerBotId: 'emperor',
+      offerMaterialId: 'hematite_ore',
+      offerAmountMg: 2_000_000,
+      requestMaterialId: 'kaolin_clay',
+      requestAmountMg: 1_000_000,
+    });
+    assert.equal(state.barterOffers!['pre_fork_offer']!.originPlanetIndex, undefined);
+    assert.equal(state.barterOffers!['pre_fork_offer']!.originChildUniverseId, undefined);
+    state = applyWorldAction(state, planet, {
+      type: 'CANCEL_BARTER_OFFER',
+      offerId: 'pre_fork_offer',
+      sellerBotId: 'emperor',
+    });
+
+    // Activate Epoch 400!
+    state.epoch = CAUSAL_THERMODYNAMICS_FORK_EPOCH;
+    state.discoveredPlanets = [
+      {
+        planetIndex: 1,
+        planetSeedHex: 'ab'.repeat(32),
+        nameZh: '霍曼测试行星',
+        pioneerBotId: 'emperor',
+        discoveredAtEpoch: 400,
+        archetype: 'GARDEN_SUPER_EARTH',
+      },
+    ];
+
+    // 1. First Law of Thermodynamics: Orbital inventor at maxBatteryJ (12 MJ) receives overflowing patent royalty into stellarEnergyReserveJ!
+    state.bots['emperor']!.orbitalCapable = true;
+    state.bots['emperor']!.energyJ = state.bots['emperor']!.maxBatteryJ; // 12,000,000 J full!
+    state.bots['emperor']!.stellarEnergyReserveJ = '1000000000'; // 1 GJ
+    state.blueprints['emp_kiln_pat'] = {
+      ...GENESIS_PUBLIC_BLUEPRINTS['charcoal_pyrolysis']!,
+      id: 'emp_kiln_pat',
+      inventorBotId: 'emperor',
+      visibility: 'OPEN_PATENT',
+      royaltyPermille: 500, // 50% royalty!
+    };
+    state.bots['novice']!.inventoryMg['hardwood_timber'] = 10_000_000;
+    state.bots['novice']!.energyJ = 10_000_000;
+    const preNoviceJ = state.bots['novice']!.energyJ;
+    const preEmpTotalJ =
+      BigInt(state.bots['emperor']!.energyJ) +
+      parseStellarEnergyBigInt(state.bots['emperor']!.stellarEnergyReserveJ);
+    state = applyWorldAction(state, planet, {
+      type: 'CRAFT_RECIPE',
+      botId: 'novice',
+      blueprintId: 'emp_kiln_pat',
+      facilityId: GENESIS_CORE_FACILITY.facilityId,
+      batchCount: 1,
+    });
+    const novicePaidJ = preNoviceJ - state.bots['novice']!.energyJ;
+    const postEmpTotalJ =
+      BigInt(state.bots['emperor']!.energyJ) +
+      parseStellarEnergyBigInt(state.bots['emperor']!.stellarEnergyReserveJ);
+    const empGainedJ = Number(postEmpTotalJ - preEmpTotalJ);
+    assert.ok(empGainedJ > 0, 'Full-battery orbital inventor MUST receive overflowing royalty into stellarEnergyReserveJ!');
+    assert.ok(novicePaidJ > empGainedJ);
+
+    // 2. Interplanetary Hohmann Freight & Surface Novice Restriction:
+    // Emperor moves to Exoplanet #1 and posts 4 kg hematite_ore for 2 kg kaolin_clay.
+    const exoTopo = generateExoplanetTopology('ab'.repeat(32), 'GARDEN_SUPER_EARTH', 128);
+    const exoLand = exoTopo.cells.find((c) => !c.isOcean)!.hexId;
+    state = applyWorldAction(state, planet, {
+      type: 'COLONIZE_EXOPLANET',
+      botId: 'emperor',
+      planetIndex: 1,
+      landingHexId: exoLand,
+      newLocationNonce: 'emp_exo1',
+    });
+    state = applyWorldAction(state, planet, {
+      type: 'POST_BARTER_OFFER',
+      offerId: 'exo1_iron_offer',
+      sellerBotId: 'emperor',
+      offerMaterialId: 'hematite_ore',
+      offerAmountMg: 4_000_000,
+      requestMaterialId: 'kaolin_clay',
+      requestAmountMg: 2_000_000,
+    });
+    assert.equal(state.barterOffers!['exo1_iron_offer']!.originPlanetIndex, 1);
+
+    // Surface novice (!orbitalCapable) on Mother Planet (planet 0) CANNOT teleport-buy cargo from Exoplanet #1!
+    state.bots['novice']!.inventoryMg['kaolin_clay'] = 5_000_000;
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'ACCEPT_BARTER_OFFER',
+          offerId: 'exo1_iron_offer',
+          buyerBotId: 'novice',
+        }),
+      /orbital launch capability/i,
+    );
+
+    // Orbital merchant on Mother Planet CAN accept it by paying exact Hohmann freight for (4 kg + 2 kg = 6 kg):
+    //   1,500,000 + 6 * 2,830,000 = 18,480,000 J!
+    state.bots['merchant']!.orbitalCapable = true;
+    state.bots['merchant']!.energyJ = 10_000_000;
+    state.bots['merchant']!.stellarEnergyReserveJ = '50000000'; // 50 MJ
+    const preMerchCombinedJ =
+      BigInt(state.bots['merchant']!.energyJ) +
+      parseStellarEnergyBigInt(state.bots['merchant']!.stellarEnergyReserveJ);
+    const expectedFreightJ = computeInterplanetaryHohmannFreightJ(6_000_000n);
+    assert.equal(expectedFreightJ, 18_480_000n);
+    state = applyWorldAction(state, planet, {
+      type: 'ACCEPT_BARTER_OFFER',
+      offerId: 'exo1_iron_offer',
+      buyerBotId: 'merchant',
+    });
+    const postMerchCombinedJ =
+      BigInt(state.bots['merchant']!.energyJ) +
+      parseStellarEnergyBigInt(state.bots['merchant']!.stellarEnergyReserveJ);
+    assert.equal(preMerchCombinedJ - postMerchCombinedJ, expectedFreightJ);
+
+    // 3. Coleman-De Luccia E_0 * 2^k False-Vacuum Nucleation Barrier + 1-per-epoch Hawking-Moss Relaxation + Event-Horizon Isolation:
+    state.bots['emperor']!.waferComputeNodes = 120;
+    state.bots['emperor']!.dysonMirrorCount = 1_200;
+    // Give emperor 2.5 YJ (enough for 1st universe at 1 YJ, NOT enough for 2nd universe at 2 YJ after spending 1 YJ -> 1.5 YJ left!)
+    state.bots['emperor']!.stellarEnergyReserveJ = (
+      (CHILD_UNIVERSE_IGNITION_ENERGY_J * 25n) /
+      10n
+    ).toString();
+    assert.equal(computeChildUniverseNucleationEnergyJ(0), CHILD_UNIVERSE_IGNITION_ENERGY_J);
+    assert.equal(computeChildUniverseNucleationEnergyJ(1), CHILD_UNIVERSE_IGNITION_ENERGY_J * 2n);
+
+    state = applyWorldAction(state, planet, {
+      type: 'IGNITE_CHILD_UNIVERSE',
+      architectBotId: 'emperor',
+      titleZh: '第一奇点宇宙',
+      fineStructureShiftPermille: 0,
+    });
+    // Same-epoch 2nd ignition MUST fail Hawking-Moss phase relaxation even if energy is topped up!
+    state.bots['emperor']!.stellarEnergyReserveJ = (CHILD_UNIVERSE_IGNITION_ENERGY_J * 5n).toString();
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'IGNITE_CHILD_UNIVERSE',
+          architectBotId: 'emperor',
+          titleZh: '同纪元违禁第二奇点',
+          fineStructureShiftPermille: 0,
+        }),
+      /Hawking-Moss false-vacuum phase relaxation/i,
+    );
+
+    // Next epoch (401): 2nd universe for emperor requires 2 YJ! With 1.5 YJ it fails; with 2.1 YJ it succeeds and deducts exact 2 YJ!
+    state.epoch = CAUSAL_THERMODYNAMICS_FORK_EPOCH + 1;
+    state.bots['emperor']!.stellarEnergyReserveJ = (
+      (CHILD_UNIVERSE_IGNITION_ENERGY_J * 15n) /
+      10n
+    ).toString();
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'IGNITE_CHILD_UNIVERSE',
+          architectBotId: 'emperor',
+          titleZh: '能量不足第二奇点',
+          fineStructureShiftPermille: 0,
+        }),
+      /Insufficient Stellar\/Nuclear Energy/i,
+    );
+    state.bots['emperor']!.stellarEnergyReserveJ = (
+      (CHILD_UNIVERSE_IGNITION_ENERGY_J * 21n) /
+      10n
+    ).toString();
+    state = applyWorldAction(state, planet, {
+      type: 'IGNITE_CHILD_UNIVERSE',
+      architectBotId: 'emperor',
+      titleZh: '倍增势垒第二奇点',
+      fineStructureShiftPermille: 0,
+    });
+    assert.equal(
+      parseStellarEnergyBigInt(state.bots['emperor']!.stellarEnergyReserveJ),
+      CHILD_UNIVERSE_IGNITION_ENERGY_J / 10n,
+    );
+
+    // Emperor enters Child Universe #1 -> Event-horizon blocks TRANSFER_MATERIAL and ACCEPT_BARTER_OFFER with outside cosmos!
+    const cu1 = state.childUniverses![0]!;
+    const cuTopo = generateChildUniverseTopology(cu1.childGenesisSeedHex, 128);
+    const cuLand = cuTopo.cells.find((c) => !c.isOcean)!.hexId;
+    state = applyWorldAction(state, planet, {
+      type: 'ENTER_CHILD_UNIVERSE',
+      botId: 'emperor',
+      childUniverseId: cu1.childUniverseId,
+      landingHexId: cuLand,
+      newLocationNonce: 'emp_cu1',
+    });
+    assert.throws(
+      () =>
+        applyWorldAction(state, planet, {
+          type: 'TRANSFER_MATERIAL',
+          fromBotId: 'emperor',
+          toBotId: 'merchant',
+          materialId: 'hematite_ore',
+          amountMg: 500_000,
+          entropyTaxPermille: 0,
+        }),
+      /Event-horizon causal disconnection/i,
+    );
   });
 });
